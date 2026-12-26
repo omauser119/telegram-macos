@@ -28,10 +28,32 @@ for part in "$@"; do
     rust)
       rustup toolchain install 1.100.0 --profile minimal --target aarch64-linux-android --no-self-update
       export RUSTUP_TOOLCHAIN=1.100.0; echo 'RUSTUP_TOOLCHAIN=1.100.0' >> "$GITHUB_ENV"
-      if ! cargo ndk --version | grep -q '4.1.2'; then cargo install --locked cargo-ndk --version 4.1.2; fi ;;
+      if ! cargo ndk --version 2>/dev/null | grep -q '4.1.2'; then
+        # Official precompiled release, verified against the published GitHub asset digest.
+        ndktool=cargo-ndk-x86_64-unknown-linux-gnu-v4.1.2
+        archive "https://github.com/bbqsrc/cargo-ndk/releases/download/v4.1.2/$ndktool.tgz" 9451622c4567e8abb2c8005001855e32901c0b716ccdd3a173a4375fd03426e1 "$base/cargo-ndk.tgz"
+        mkdir -p "$base/bin"
+        tar xzf "$base/cargo-ndk.tgz" -C "$base/bin" --strip-components=1 "$ndktool/cargo-ndk"
+        export PATH="$base/bin:$PATH"; echo "$base/bin" >> "$GITHUB_PATH"; cargo ndk --version
+      fi ;;
     ndk)
       : "${ANDROID_HOME:?Android SDK is expected on the GitHub hosted image}"
-      sdkmanager --install 'ndk;28.2.13676358' 'platforms;android-36' 'build-tools;36.0.0'
+      # Hosted images normally include cmdline-tools, but not on PATH. On an
+      # image which already has all pinned components, no manager is necessary.
+      if [[ ! -x "$ANDROID_HOME/ndk/28.2.13676358/toolchains/llvm/prebuilt/linux-x86_64/bin/clang" || ! -f "$ANDROID_HOME/platforms/android-36/android.jar" || ! -x "$ANDROID_HOME/build-tools/36.0.0/aapt2" ]]; then
+        manager=$(command -v sdkmanager || true)
+        if [[ -z $manager ]]; then
+          manager=$(find "$ANDROID_HOME/cmdline-tools" -name sdkmanager -type f 2>/dev/null | sort -V | tail -n 1 || true)
+        fi
+        if [[ ! -x $manager ]]; then
+          # Google's repository2-3.xml provides this digest for this exact archive.
+          zip="$base/cmdline-tools.zip"
+          curl --proto '=https' -fsSL --retry 4 --retry-all-errors https://dl.google.com/android/repository/commandlinetools-linux-17093898_latest.zip -o "$zip"
+          printf '%s  %s\n' 004febf4fc1c08a429c3a8bb9811ce5b48c69652 "$zip" | sha1sum -c -
+          unzip -q "$zip" -d "$base/commandline"; manager="$base/commandline/cmdline-tools/bin/sdkmanager"
+        fi
+        "$manager" --sdk_root="$ANDROID_HOME" --install 'ndk;28.2.13676358' 'platforms;android-36' 'build-tools;36.0.0'
+      fi
       echo "ANDROID_NDK_HOME=$ANDROID_HOME/ndk/28.2.13676358" >> "$GITHUB_ENV" ;;
     *) echo "unknown tool group: $part" >&2; exit 2 ;;
   esac
