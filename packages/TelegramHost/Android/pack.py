@@ -31,7 +31,7 @@ def gather(products, output, configuration):
     output.mkdir(parents=True)
     bundles = [*products.glob("*.bundle"), *products.glob("*.resources")]
     if not bundles:
-        print(f"warning: {products} has no resource bundles, so the app has no screens", file=sys.stderr)
+        sys.exit(f"{products} has no resource bundles: refusing to ship an empty Telegram UI")
     for bundle in bundles:
         copy(bundle, output / bundle.name)
     for resource in build.resources():

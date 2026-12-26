@@ -1,0 +1,28 @@
+diff --git a/Devkit/desktop/Package.swift b/Devkit/desktop/Package.swift
+index 9e17662..6c41a43 100644
+--- a/Devkit/desktop/Package.swift
++++ b/Devkit/desktop/Package.swift
+@@ -105,10 +105,13 @@ if let rust = Context.environment["LOOM_ANDROID"] {
+     for target in package.targets {
+         target.swiftSettings = (target.swiftSettings ?? []) + [.define("LOOM_PLATFORM_SERVICES")]
+         target.dependencies.append(.product(name: "PlatformServices", package: "PlatformServices"))
+-        if target.name == "LoomDesktop" { target.dependencies += ["WindowsClipboard", "HostInput"] }
+-        target.dependencies.append(.product(name: "PlatformWindows", package: "PlatformServices"))
++        if target.name == "LoomDesktop" {
++            target.dependencies += androidLibrary == nil ? ["WindowsClipboard", "HostInput"] : ["HostInput"]
++        }
++        if androidLibrary == nil { target.dependencies.append(.product(name: "PlatformWindows", package: "PlatformServices")) }
+     }
+     #if os(Linux)
++    if androidLibrary == nil {
+     let linux: [Target.Dependency] = [cHost, "HostInput", .product(name: "PlatformServices", package: "PlatformServices"), .product(name: "PlatformLinux", package: "PlatformServices"), .product(name: "PlatformWindows", package: "PlatformServices")]
+     let sounds: [Target.Dependency] = [.product(name: "LoomAudioPayload", package: "Loom")]
+     package.targets += [
+@@ -117,6 +120,7 @@ if let rust = Context.environment["LOOM_ANDROID"] {
+     ]
+     package.targets.first { $0.name == "LoomDesktop" }?.dependencies.append("LinuxPortal")
+     package.products.append(.library(name: "LinuxPortal", targets: ["LinuxPortal"]))
++    }
+     #endif
+ }
+ #if !os(macOS)

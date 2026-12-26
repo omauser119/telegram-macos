@@ -11,9 +11,9 @@ let shared = ["AvatarEditorUI", "ChatCore", "ChatListUI", "ChatModeTypes", "Chat
 
 #if os(Linux)
 let screens = shared + ["ChannelSettingsUI", "ImageCanvasUI", "InstantPageUI", "InviteLinksUI"]
-let services: [Target.Dependency] = [.product(name: "PlatformLinux", package: "PlatformServices")]
+let services: [Target.Dependency] = androidLibrary == nil ? [.product(name: "PlatformLinux", package: "PlatformServices")] : []
 let link = ["-rpath=$ORIGIN", "-rpath=" + hostLibrary]
-let linuxStart: [Target.Dependency] = [.product(name: "LinuxServices", package: "LinuxServices")]
+let linuxStart: [Target.Dependency] = androidLibrary == nil ? [.product(name: "LinuxServices", package: "LinuxServices")] : []
 let securityKeys: [Target.Dependency] = [.product(name: "SecurityKeyFixtures", package: "PlatformServices")]
 #elseif os(macOS)
 let screens = shared + ["ChannelSettingsUI", "ImageCanvasUI", "InstantPageUI", "InviteLinksUI"]
@@ -47,7 +47,7 @@ let platform: [Target.Dependency] = services
 let ownFilms = androidLibrary == nil ? ["StartFilms.swift"] : []
 let linuxTests = ["AccountMediaTests.swift", "AccountPagesTests.swift", "CallsTests.swift", "CodeColoursTests.swift", "CommunityPageTests.swift", "DraftTests.swift", "FilmLayerTests.swift", "FirstChatsTests.swift", "GalleryWiringTests.swift", "LoomAppsTests.swift", "LottieHooksTests.swift", "PictureHelperTests.swift", "RunningCallTests.swift", "SpeechTests.swift", "StartChatWindowsTests.swift"]
 #else
-let platformPackages: [Package.Dependency] = [.package(name: "LinuxServices", path: "../LinuxServices")]
+let platformPackages: [Package.Dependency] = androidLibrary == nil ? [.package(name: "LinuxServices", path: "../LinuxServices")] : []
 let platform: [Target.Dependency] = services + [.product(name: "LinuxServices", package: "LinuxServices"), .product(name: "LinuxPortal", package: "LoomDesktop")]
 let ownFilms: [String] = []
 let linuxTests: [String] = []
@@ -57,7 +57,7 @@ let linuxTests: [String] = []
 let helperPackages: [String] = []
 let helperTests: [Target.Dependency] = []
 #else
-let helperPackages = ["AppAnalytics", "ChatCompactRows", "ChatHistoryModel", "ChatInputPanel", "GalleryUI", "LoomApps", "LoomPlugins", "MediaRecorder", "OnDeviceSpeech", "PlatformIsolation", "PreviewSenderUI", "TelegramXPC"]
+let helperPackages: [String] = androidLibrary != nil ? [] : ["AppAnalytics", "ChatCompactRows", "ChatHistoryModel", "ChatInputPanel", "GalleryUI", "LoomApps", "LoomPlugins", "MediaRecorder", "OnDeviceSpeech", "PlatformIsolation", "PreviewSenderUI", "TelegramXPC"]
 let helperTests: [Target.Dependency] = [
     .product(name: "ApiCredentials", package: "ApiCredentials"),
     .product(name: "AppAnalytics", package: "AppAnalytics"),

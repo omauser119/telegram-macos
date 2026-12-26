@@ -1,8 +1,13 @@
 <resources>
-    <style name="Telegram" parent="android:style/Theme.Material.Light.NoActionBar">
-        <item name="android:windowLightStatusBar">true</item>
-        <item name="android:windowLightNavigationBar">true</item>
+    <style name="TelegramBase" parent="android:style/Theme.Material.Light.NoActionBar">
+        <item name="android:windowLightStatusBar">@bool/telegram_light_system_bars</item>
+        <item name="android:windowLightNavigationBar">@bool/telegram_light_system_bars</item>
+        <item name="android:windowBackground">@color/telegram_host_background</item>
+        <item name="android:colorBackground">@color/telegram_host_background</item>
         <item name="android:statusBarColor">@android:color/transparent</item>
         <item name="android:navigationBarColor">@android:color/transparent</item>
     </style>
+    <style name="Telegram" parent="TelegramBase"/>
+    <color name="telegram_host_background">#FFFFFF</color>
+    <bool name="telegram_light_system_bars">true</bool>
 </resources>
