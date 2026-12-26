@@ -4,6 +4,10 @@ set -euo pipefail
 root="$(cd "$(dirname "$0")/../.." && pwd)"
 source "$root/tools/android/engine-inputs.lock"
 ios="$root/submodules/telegram-ios"
+# The official Android host also compiles source symlinks outside the staged engine.
+host_inputs=(submodules/MediaPlayer/Sources submodules/TelegramUI/Components/PeerInfo/{ProfileModel,ProfileMotion,ProfileMusicAnalysis}/Sources)
+host_links=(packages/PeerInfoUI/Sources/PeerInfoUI/{ProfileBusinessHours,ProfileGiftSparkles,ProfileOrbit,ProfileOrbitPresenceSpring}.swift
+  packages/TelegramMedia/{ProfileMusicAnalysis/ProfileMusicAnalysis,Sources/MediaPlayerAudioFeatureTap}.swift)
 output="${ENGINE:-${TELEGRAM_ENGINE:-$root/.build/android-engine}}"
 fatal(){ printf 'engine: %s\n' "$*" >&2; exit 1; }
 linkrev(){ git -C "$1" ls-tree HEAD -- "$2" | awk '$1=="160000"{print $3}'; }
@@ -16,12 +20,19 @@ if [[ ! -e "$ios/.git" ]]; then
   if [[ -d "$ios" && -n "$(ls -A "$ios")" ]]; then fatal "$ios exists without Git metadata"; fi
   git clone --no-checkout --filter=blob:none --depth=1 --single-branch --branch loom-macos-pin https://github.com/TelegramMessenger/Telegram-iOS.git "$ios"
   git -C "$ios" sparse-checkout init --cone
-  git -C "$ios" sparse-checkout set build-system/lean third-party/lean-runtime submodules/{SSignalKit,ManagedFile,Utils/RangeSet,Emoji,MediaPreuploadRegistry,SimBindRules,TelegramUI/Components/RichTextEditor/Sources/RichTextEditorCore,TelegramCore,PasscodeCore,Postbox,MTProtoRustEngine,WebProxyTransport,WalletContext,sqlcipher,TelegramApi}
+  git -C "$ios" sparse-checkout set build-system/lean third-party/lean-runtime submodules/{SSignalKit,ManagedFile,Utils/RangeSet,Emoji,MediaPreuploadRegistry,SimBindRules,TelegramUI/Components/RichTextEditor/Sources/RichTextEditorCore,TelegramCore,PasscodeCore,Postbox,MTProtoRustEngine,WebProxyTransport,WalletContext,sqlcipher,TelegramApi} "${host_inputs[@]}"
   if ! git -C "$ios" cat-file -e "$PUBLIC_IOS^{commit}" 2>/dev/null; then git -C "$ios" fetch --filter=blob:none --depth=1 origin "$PUBLIC_IOS"; fi
   git -C "$ios" checkout --detach "$PUBLIC_IOS"
 fi
 actual=$(git -C "$ios" rev-parse HEAD)
 [[ "$actual" == "$pin" || "$actual" == "$PUBLIC_IOS" ]] || fatal "unrecognized Telegram-iOS checkout $actual"
+for source in "${host_links[@]}"; do
+  if [[ ! -s "$root/$source" && "$(git -C "$ios" config --bool --get core.sparseCheckout || :)" == true ]]; then
+    git -C "$ios" sparse-checkout add "${host_inputs[@]}" # repair an earlier sparse checkout, not a full/dirty tree
+    break
+  fi
+done
+for source in "${host_links[@]}"; do [[ -s "$root/$source" ]] || fatal "missing official host source: $source"; done
 if ! git -C "$ios" cat-file -e "$GENERATOR_TIP^" 2>/dev/null; then
   git -C "$ios" fetch --filter=blob:none --no-tags --depth=2 https://github.com/TelegramMessenger/Telegram-iOS.git "$GENERATOR_TIP"
 fi
