@@ -1,0 +1,115 @@
+diff --git a/Devkit/android/platform/src/font_files.rs b/Devkit/android/platform/src/font_files.rs
+new file mode 100644
+index 0000000000000000000000000000000000000000..bd0099a9370ca715c63e90c8621d5858c9ac44bf
+--- /dev/null
++++ b/Devkit/android/platform/src/font_files.rs
+@@ -0,0 +1,62 @@
++// Android 9 uses individual files for the faces of Roboto, whereas newer
++// releases/vendors can provide a variable font. Preserve the preferred initial
++// faces, then add the rest deterministically without treating unrelated brands
++// (e.g. RobotoSlab) as UI-font fallbacks.
++use std::{collections::HashSet, fs, os::unix::fs::MetadataExt, path::{Path, PathBuf}};
++
++const FIRST: [&str; 5] = ["Roboto-Regular.ttf", "DroidSansMono.ttf", "NotoSerif-Regular.ttf", "NotoColorEmoji.ttf", "NotoColorEmojiFlags.ttf"];
++
++fn is_useful(name: &str) -> bool {
++    let stem = ["ttf", "otf", "ttc"].iter().find_map(|ext| name.strip_suffix(ext).and_then(|p| p.strip_suffix('.')));
++    let Some(stem) = stem else { return false; };
++    ["Roboto", "RobotoStatic", "DroidSansMono", "NotoSerif"].iter().any(|family| {
++        stem.strip_prefix(family).is_some_and(|suffix| suffix.is_empty() || suffix.starts_with('-') || suffix.starts_with('['))
++    }) || stem.starts_with("NotoSans") || stem.starts_with("NotoNaskhArabicUI") || stem.starts_with("NotoNaskhArabic-")
++}
++
++pub(crate) fn ordered_paths(folder: &Path) -> Vec<PathBuf> {
++    let mut others: Vec<_> = fs::read_dir(folder).into_iter().flatten().flatten()
++        .filter_map(|entry| entry.file_name().into_string().ok())
++        .filter(|name| is_useful(name) && !FIRST.contains(&name.as_str()))
++        .collect();
++    others.sort_unstable();
++    let mut inodes = HashSet::new();
++    FIRST.iter().map(|name| folder.join(name)).chain(others.into_iter().map(|name| folder.join(name)))
++        .filter(|path| fs::metadata(path).is_ok_and(|f| f.is_file() && inodes.insert((f.dev(), f.ino()))))
++        .collect()
++}
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++    use std::{env, fs::{create_dir_all, write, remove_dir_all}, os::unix::fs::symlink};
++
++    #[test]
++    fn android_p_separate_roboto_faces_make_it_to_the_text_system() {
++        for weight in ["Thin", "Light", "Regular", "Medium", "Bold", "Black", "Italic", "ThinItalic", "LightItalic", "MediumItalic", "BoldItalic", "BlackItalic"] {
++            assert!(is_useful(&format!("Roboto-{weight}.ttf")), "{weight}");
++        }
++        for name in ["Roboto[wdth,wght].ttf", "RobotoStatic-BoldItalic.ttf", "NotoSerif-Italic.ttf", "NotoSansCJK-Regular.ttc", "NotoNaskhArabic-Regular.ttf"] {
++            assert!(is_useful(name), "{name}");
++        }
++        for name in ["RobotoSlab-Regular.ttf", "Roboto-other.txt", "Roboto-Regular.ttf.bak", "fonts.xml"] {
++            assert!(!is_useful(name), "{name}");
++        }
++    }
++
++    #[test]
++    fn map_each_real_font_once_in_stable_order_even_with_variable_font_aliases() {
++        let dir = env::temp_dir().join(format!("loom-font-catalog-{}", std::process::id()));
++        assert!(!dir.exists()); create_dir_all(&dir).unwrap();
++        struct Clean(PathBuf); impl Drop for Clean { fn drop(&mut self) { let _ = remove_dir_all(&self.0); } }
++        let _clean = Clean(dir.clone());
++        for name in ["Roboto-Medium.ttf", "Roboto-Italic.ttf", "Roboto-Regular.ttf", "NotoColorEmoji.ttf", "NotoSansCJK-Regular.ttc"] {
++            write(dir.join(name), [1]).unwrap();
++        }
++        symlink("Roboto-Regular.ttf", dir.join("Roboto[wdth,wght].ttf")).unwrap();
++        symlink("deleted.ttf", dir.join("Roboto-Black.ttf")).unwrap();
++        let read = || ordered_paths(&dir).into_iter().map(|p| p.file_name().unwrap().to_string_lossy().into_owned()).collect::<Vec<_>>();
++        let expected = ["Roboto-Regular.ttf", "NotoColorEmoji.ttf", "NotoSansCJK-Regular.ttc", "Roboto-Italic.ttf", "Roboto-Medium.ttf"];
++        assert_eq!(read(), expected); assert_eq!(read(), expected);
++    }
++}
+diff --git a/Devkit/android/platform/src/fonts.rs b/Devkit/android/platform/src/fonts.rs
+index 7b170fa59320e8dfc7601b413c2f8dc65d8e4d95..75add9b909fb2928af55989145ed307cd51b2c9f 100644
+--- a/Devkit/android/platform/src/fonts.rs
++++ b/Devkit/android/platform/src/fonts.rs
+@@ -6,7 +6,7 @@ use gpui_renderer_wgpu::CosmicTextSystem;
+ use memmap2::Mmap;
+ use std::{
+     borrow::Cow,
+-    fs::{self, File},
++    fs::File,
+     path::Path,
+     sync::{Arc, OnceLock},
+ };
+@@ -15,7 +15,8 @@ const FOLDER: &str = "/system/fonts";
+ const FAMILY: &str = "Roboto";
+ const MONOSPACED: &str = "Droid Sans Mono";
+ const SERIF: &str = "Noto Serif";
+-const FIRST: [&str; 5] = ["Roboto-Regular.ttf", "DroidSansMono.ttf", "NotoSerif-Regular.ttf", "NotoColorEmoji.ttf", "NotoColorEmojiFlags.ttf"];
++#[path = "font_files.rs"]
++mod font_files;
+ 
+ struct AndroidTextSystem(CosmicTextSystem);
+ 
+@@ -99,10 +100,6 @@ impl PlatformTextSystem for AndroidTextSystem {
+     }
+ }
+ 
+-fn is_fallback(name: &str) -> bool {
+-    name.starts_with("NotoSans") || name.starts_with("NotoNaskhArabicUI") || name.starts_with("NotoNaskhArabic-")
+-}
+-
+ fn map(path: &Path) -> std::io::Result<&'static [u8]> {
+     let file = File::open(path)?;
+     let bytes = unsafe { Mmap::map(&file)? };
+@@ -112,11 +109,7 @@ fn map(path: &Path) -> std::io::Result<&'static [u8]> {
+ fn load() -> Arc<dyn PlatformTextSystem> {
+     let system = Arc::new(AndroidTextSystem(CosmicTextSystem::new_without_system_fonts(FAMILY)));
+     let folder = Path::new(FOLDER);
+-    let listed = fs::read_dir(folder).into_iter().flatten().flatten().filter_map(|entry| entry.file_name().into_string().ok());
+-    let mut others: Vec<String> = listed.filter(|name| is_fallback(name)).collect();
+-    others.sort();
+-    let names = FIRST.into_iter().map(str::to_owned).chain(others);
+-    let fonts: Vec<Cow<'static, [u8]>> = names.filter_map(|name| map(&folder.join(name)).ok().map(Cow::Borrowed)).collect();
++    let fonts: Vec<Cow<'static, [u8]>> = font_files::ordered_paths(folder).into_iter().filter_map(|path| map(&path).ok().map(Cow::Borrowed)).collect();
+     log::info!("{} fonts", fonts.len());
+     if let Err(error) = system.add_fonts(fonts) {
+         log::error!("fonts: {error:#}");
