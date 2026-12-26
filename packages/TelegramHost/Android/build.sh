@@ -42,6 +42,9 @@ if [[ -z ${SWIFT_RUNTIME:-} ]]; then
     done
 fi
 runtime="${SWIFT_RUNTIME:?Provide the matching Swift Android SDK runtime folder in SWIFT_RUNTIME}"
+if [[ ${SKIP_SWIFT:-0} != 1 && -n ${LOCAL_SWIFT_SDKS:-} ]]; then
+    bash "$root/tools/android/prepare-swift-sysroot.sh" "$LOCAL_SWIFT_SDKS/swift-${swift_version}_android.artifactbundle/swift-android"
+fi
 for file in "$platform" "$runtime/libswiftCore.so" "$ndk/bin/llvm-readelf"; do
     [[ -f $file ]] || { echo "Missing $file" >&2; exit 2; }
 done

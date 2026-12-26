@@ -50,6 +50,30 @@ class RealToolsTests(unittest.TestCase):
         cls.llvm=llvm/'bin';cls.system=llvm/'sysroot/usr/lib/aarch64-linux-android/28'
     def call(self,*args):
         return subprocess.run(list(map(str,args)),check=True,capture_output=True,text=True).stdout
+    def test_fresh_swift_sdk_sysroot(self):
+        sdks=os.getenv('LOCAL_SWIFT_SDKS')
+        if not sdks: self.skipTest('no Swift Android SDK')
+        src=Path(sdks)/'swift-6.4.4-RELEASE_android.artifactbundle/swift-android'
+        setup=ROOT/'tools/android/prepare-swift-sysroot.sh'
+        with tempfile.TemporaryDirectory() as td:
+            dest=Path(td)/'swift-android';(dest/'scripts').mkdir(parents=True)
+            shutil.copy2(src/'scripts/setup-android-sdk.sh',dest/'scripts');shutil.copy2(src/'swift-sdk.json',dest)
+            (dest/'swift-resources/usr/lib/swift').mkdir(parents=True)
+            for kind in ('swift','swift_static'):
+                rel=Path('swift-resources/usr/lib')/(kind+'-aarch64')/'android/aarch64/swiftrt.o'
+                (dest/rel).parent.mkdir(parents=True);shutil.copy2(src/rel,dest/rel)
+            root=dest/'ndk-sysroot'
+            def compile_header():
+                return subprocess.run([self.llvm/'clang','--target=aarch64-linux-android28','--sysroot='+str(root),'-x','c','-fsyntax-only','-'],
+                                      input='#include <android/api-level.h>\n', text=True,capture_output=True)
+            self.assertNotEqual(compile_header().returncode,0)
+            self.call('bash',setup,dest)
+            self.assertEqual(compile_header().returncode,0)
+            marker=root/'keep';marker.write_text('intact');self.call('bash',setup,dest)
+            (root/'usr/include').unlink()
+            bad=subprocess.run(['bash',setup,dest],capture_output=True,text=True)
+            self.assertNotEqual(bad.returncode,0);self.assertIn('not overwriting',bad.stderr)
+            self.assertEqual(marker.read_text(),'intact')
     def test_appearance_at_launch(self):
         with tempfile.TemporaryDirectory() as td:
             d=Path(td);res=d/'stubs/mipmap';res.mkdir(parents=True)
