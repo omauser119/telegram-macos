@@ -8,11 +8,12 @@ ROOT=HERE.parents[2]
 def module(path):
     s=importlib.util.spec_from_file_location(path.stem,path);m=importlib.util.module_from_spec(s);s.loader.exec_module(m);return m
 budget=module(ROOT/'tools/android/build-budget.py')
-def tarpayload(screens=v.SCREENS, unsafe=False):
+def tarpayload(screens=v.SCREENS, unsafe=False, header=b'LOOM\n\0TEST ONLY', manifests=None):
     b=io.BytesIO()
     with tarfile.open(fileobj=b,mode='w') as tar:
         data={"Info.plist":plistlib.dumps({'CFBundleIdentifier':'org.telegram.loom.preview'})}
-        data.update({f'fixture.resources/Loom/{name}.loomb':b'TEST RESOURCE ONLY' for name in screens})
+        data.update({f'fixture.resources/Loom/{name}.loomb':header for name in screens})
+        data['fixture.resources/Loom/screens.json']=json.dumps([{'id':n} for n in (screens if manifests is None else manifests)]).encode()
         if unsafe: data['../../escape']=b'bad'
         for name,body in data.items():
             item=tarfile.TarInfo(name);item.size=len(body);tar.addfile(item,io.BytesIO(body))
@@ -25,6 +26,10 @@ class HostUnitTests(unittest.TestCase):
         self.assertEqual(v.read_resources(tarpayload())['screen_resources'],sorted(v.SCREENS))
     def test_demo_rejected(self):
         with self.assertRaisesRegex(v.Invalid,'missing real Telegram screens'):v.read_resources(tarpayload({'android-ime'}))
+    def test_renamed_text_cannot_pass_for_compiled_screens(self):
+        with self.assertRaisesRegex(v.Invalid,'invalid compiled Loom header'):v.read_resources(tarpayload(header=b'not bytecode'))
+    def test_compiled_screens_must_be_registered(self):
+        with self.assertRaisesRegex(v.Invalid,'own package manifest'):v.read_resources(tarpayload(manifests={'auth.root'}))
     def test_no_traversal(self):
         with self.assertRaisesRegex(v.Invalid,'invalid asset path'):v.read_resources(tarpayload(unsafe=True))
     def test_manifest_scope(self):

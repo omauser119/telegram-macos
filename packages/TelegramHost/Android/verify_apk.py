@@ -14,23 +14,37 @@ def require(ok,msg):
 def readelf(lib, options, tool):
     return subprocess.check_output([os.fspath(tool), *options, os.fspath(lib)],text=True)
 def read_resources(data):
-    screens=set(); bundles=set(); info=None; names=set(); sizes=collections.Counter()
+    screens=set(); registered=set(); bundles=set(); info=None; names=set(); sizes=collections.Counter()
     with tarfile.open(fileobj=data,mode='r|') as archive:
         for entry in archive:
             name=PurePosixPath(entry.name); require(not name.is_absolute() and ".." not in name.parts,"invalid asset path")
             require(entry.isfile() or entry.isdir(),"unexpected entry in app.tar")
             if not entry.isfile(): continue
             require(str(name) not in names,f"duplicate payload member {name}");names.add(str(name))
-            if name.suffix in ('.loom','.loomb') and name.stem in SCREENS: screens.add(name.stem)
-            if name.parts[0].endswith(('.bundle','.resources')): bundles.add(name.parts[0])
+            in_bundle=name.parts[0].endswith(('.bundle','.resources'))
+            if in_bundle: bundles.add(name.parts[0])
+            if in_bundle and name.suffix=='.loomb' and name.stem in SCREENS:
+                header=archive.extractfile(entry).read(6)
+                require(len(header)==6 and header[:4]==b'LOOM' and int.from_bytes(header[4:],'little')>0,
+                        f'invalid compiled Loom header: {name}')
+                screens.add((name.parent,name.stem))
+            if in_bundle and name.name=='screens.json':
+                require(entry.size<8*1024*1024,f'oversized screen manifest: {name}')
+                try: headers=json.loads(archive.extractfile(entry).read())
+                except (ValueError,UnicodeError): headers=None
+                if isinstance(headers,list):
+                    registered.update((name.parent,h['id']) for h in headers
+                                      if isinstance(h,dict) and isinstance(h.get('id'),str) and h['id'] in SCREENS)
             sizes[name.parts[0]]+=entry.size
             if str(name)=='Info.plist':
                 require(entry.size < 1024*1024,"oversized metadata")
                 info=plistlib.loads(archive.extractfile(entry).read())
     require(info and info.get("CFBundleIdentifier")=="org.telegram.loom.preview","wrong or missing Telegram Info.plist")
     require(bundles,"no Swift resource bundles")
-    require(screens==SCREENS, "missing real Telegram screens: "+", ".join(sorted(SCREENS-screens)))
-    return {"screen_resources":sorted(screens),"bundle_count":len(bundles),"largest_asset_groups":[{"group":n,"bytes":b} for n,b in sizes.most_common(10)]}
+    ids={screen for _,screen in screens}
+    require(ids==SCREENS, "missing real Telegram screens: "+", ".join(sorted(SCREENS-ids)))
+    require({screen for _,screen in screens&registered}==SCREENS,"compiled Telegram screen absent from its own package manifest")
+    return {"screen_resources":sorted(ids),"bundle_count":len(bundles),"largest_asset_groups":[{"group":n,"bytes":b} for n,b in sizes.most_common(10)]}
 def check(apk, tools, system, report):
     system_libs={p.name for p in system.glob("*.so")}
     require("libc.so" in system_libs, "need NDK Android API 28 sysroot stubs")
