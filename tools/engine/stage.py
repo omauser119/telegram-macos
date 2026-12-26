@@ -10,7 +10,7 @@ from pathlib import Path
 
 import files
 from files import extended, read, write
-from generated import generated_sources, source_stamp
+from generated import build_workers, generated_sources, source_stamp
 
 HERE = Path(__file__).resolve().parent
 REPO = HERE.parent.parent
@@ -147,15 +147,18 @@ def generated_api(cache):
             files.unpack(IOS, GENERATOR_REVISION, tree, "build-system/SwiftTL", "submodules/TelegramApi/Sources/DeserializeFunctionResponse.swift")
         except subprocess.CalledProcessError:
             sys.exit("the pure-Swift generator is missing from the telegram-ios history")
-    package = tree / "build-system/SwiftTL"
-    build = ["swift", "build", "-c", "release", "--package-path", package]
-    program = Path(run(*build, "--show-bin-path", stdout=subprocess.PIPE, encoding="utf-8").stdout.strip()) / ("SwiftTL.exe" if sys.platform == "win32" else "SwiftTL")
-    if not program.exists():
-        run(*build, stdout=subprocess.DEVNULL)
     scheme = read(SUB / "TelegramApi/swift_scheme.tl")
     output = cache / "api"
     stamp = cache / "api.stamp"
     if not stamp.is_file() or stamp.read_text() != source_stamp(scheme, output):
+        package = tree / "build-system/SwiftTL"
+        build = ["swift", "build", "-c", "release", "--package-path", package]
+        if "ENGINE_BUILD_JOBS" in os.environ:
+            build += ["--jobs", str(build_workers())]
+        program = Path(run(*build, "--show-bin-path", stdout=subprocess.PIPE, encoding="utf-8").stdout.strip()) / ("SwiftTL.exe" if sys.platform == "win32" else "SwiftTL")
+        if not program.exists():
+            # Keep the compiler diagnostics in a failed CI build, rather than printing only its exit code.
+            run(*build)
         stamp.unlink(missing_ok=True)
         shutil.rmtree(output, ignore_errors=True)
         output.mkdir(parents=True)

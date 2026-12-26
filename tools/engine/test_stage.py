@@ -407,10 +407,13 @@ class SchemeTests(FolderTests):
     def setUp(self):
         super().setUp()
         self.seen = []
+        self.builds = []
         (self.root / "cache/generator").mkdir(parents=True)
 
     def generate(self, emit=True):
         def run(*command, **options):
+            if command[0] == "swift":
+                self.builds.append(command)
             if "--show-bin-path" in command:
                 return subprocess.CompletedProcess(command, 0, stdout=f"{self.root}\n")
             if command[0] != "swift":
@@ -422,11 +425,27 @@ class SchemeTests(FolderTests):
         with patch.object(stage, "SUB", self.root / "sources"), patch.object(stage, "run", run):
             return stage.generated_api(self.root / "cache")[0]
 
+    def test_swifttl_build_respects_configured_job_limit(self):
+        self.put("sources/TelegramApi/swift_scheme.tl", b"a = A;\n")
+        with patch.dict(os.environ, {"ENGINE_BUILD_JOBS": "1"}):
+            self.generate()
+        self.assertTrue(self.builds)
+        for command in self.builds:
+            self.assertEqual(command[command.index("--jobs") + 1], "1")
+
     def test_generator_gets_unix_newlines_and_runs_once_per_scheme(self):
         for data in (b"a = A;\r\nb = B;\r\n", b"a = A;\nb = B;\n", b"c = C;\n"):
             self.put("sources/TelegramApi/swift_scheme.tl", data)
             self.generate()
         self.assertEqual(self.seen, [b"a = A;\nb = B;\n", b"c = C;\n"])
+
+    def test_valid_cache_skips_even_locating_the_host_swifttl_binary(self):
+        self.put("sources/TelegramApi/swift_scheme.tl", b"a = A;\n")
+        self.generate()
+        self.assertTrue(self.builds)
+        self.builds.clear()
+        self.generate()
+        self.assertEqual(self.builds, [])
 
     def test_api_cache_rejects_same_size_modified_output(self):
         self.put("sources/TelegramApi/swift_scheme.tl", b"a = A;\n")
