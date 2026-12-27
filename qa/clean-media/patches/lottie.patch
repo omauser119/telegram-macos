@@ -23,7 +23,7 @@ new file mode 100755
 index 00000000..840476db
 --- /dev/null
 +++ b/packages/TelegramHost/Android/build-media-native.sh
-@@ -0,0 +1,19 @@
+@@ -0,0 +1,20 @@
 +#!/usr/bin/env bash
 +# Build a small helper-only DSO whose decoder and Telegram FFI share a single Rust handle table.
 +set -euo pipefail
