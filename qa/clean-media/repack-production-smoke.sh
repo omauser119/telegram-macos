@@ -44,11 +44,14 @@ replace={'classes.dex',abi+'libLoomMediaSmoke.so'}
 with zipfile.ZipFile(old) as src, zipfile.ZipFile(d/'probe.apk','w',compression=zipfile.ZIP_DEFLATED,compresslevel=1) as dst:
     for e in src.infolist():
         if e.filename in replace or e.filename.startswith('META-INF/'): continue
-        with src.open(e) as i,dst.open(e.filename,'w') as o: shutil.copyfileobj(i,o,1<<20)
+        # Preserve aapt2's storage method (resources.arsc must be stored on target API >= 30).
+        if e.filename == 'resources.arsc': e.compress_type = zipfile.ZIP_STORED
+        with src.open(e) as i,dst.open(e,'w') as o: shutil.copyfileobj(i,o,1<<20)
     dst.write(d/'dex/classes.dex','classes.dex')
     for lib in ('LoomMediaSmoke','ProbeBootstrap'):
         dst.write(d/f'lib{lib}.so',abi+f'lib{lib}.so')
 with zipfile.ZipFile(prod) as p,zipfile.ZipFile(d/'probe.apk') as q:
+    assert q.getinfo('resources.arsc').compress_type == zipfile.ZIP_STORED
     for lib in ('ImageDecodeService','LottieRenderService','loomhost'):
         name=abi+'lib'+lib+'.so'
         with p.open(name) as a,q.open(name) as b:
