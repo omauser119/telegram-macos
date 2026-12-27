@@ -20,7 +20,7 @@ index 86b38f8b..5cf77def 100644
  
 diff --git a/packages/TelegramHost/Android/build-media-native.sh b/packages/TelegramHost/Android/build-media-native.sh
 new file mode 100755
-index 00000000..c514652f
+index 00000000..840476db
 --- /dev/null
 +++ b/packages/TelegramHost/Android/build-media-native.sh
 @@ -0,0 +1,19 @@
@@ -40,6 +40,7 @@ index 00000000..c514652f
 +pin=$(git -C "$root" rev-parse HEAD:submodules/tlottie)
 +[[ $(git -C "$root/submodules/tlottie" rev-parse HEAD) == "$pin" && -s "$root/submodules/tlottie/include/tlottie.h" ]] &&
 +    grep -Fq "tlottie?rev=$pin#$pin" "$root/rust/Cargo.lock" || { echo 'tlottie source/header pin mismatch' >&2; exit 1; }
++cd "$root/rust/app"
 +cargo ndk -t "$abi" --platform 28 build --locked --release --lib --package telegram-rust \
 +    --features "$features" --target-dir "$out/target" --manifest-path "$root/rust/app/Cargo.toml"
 +cp "$out/target/$target/release/libtelegram_rust.so" "$out/lib/"
