@@ -1,0 +1,74 @@
+name: Clean Android media candidates
+on:
+  push:
+    branches: [qa/loom-media-clean-23a5313e]
+  workflow_dispatch: {}
+permissions:
+  contents: read
+jobs:
+  isolated-android:
+    strategy:
+      fail-fast: false
+      matrix:
+        feature: [image, lottie]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 150
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with: { persist-credentials: false, path: driver }
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          repository: TelegramMessenger/telegram-macos
+          ref: 23a5313eec0ea2fa1980659af7a70e5210a1da98
+          persist-credentials: false
+          path: candidate
+      - name: Check a single patch against clean upstream and fetch its exact Loom pin
+        shell: bash
+        run: |
+          set -euo pipefail
+          f="${{ matrix.feature }}"; test "$(git -C candidate rev-parse HEAD)" = 23a5313eec0ea2fa1980659af7a70e5210a1da98
+          p="$PWD/driver/qa/clean-media/patches/$f.patch"; sha256sum "$p"
+          git -C candidate apply --check "$p"; git -C candidate apply "$p"
+          git -C candidate -c url.https://github.com/.insteadOf=git@github.com: submodule update --init --depth 1 -- packages/Loom
+          if [[ "$f" == lottie ]]; then
+            git -C candidate -c url.https://github.com/.insteadOf=git@github.com: submodule update --init --depth 1 -- submodules/tlottie
+          fi
+          driver/tools/android/ci-disk.sh
+      - uses: actions/setup-java@cf277c60eb25467037889841efdb72551f06f6c3
+        with: { distribution: temurin, java-version: '21' }
+      - name: Install toolchain
+        run: driver/tools/android/ci-tools.sh host android-sdk ndk rust
+      - name: Compile exact native feature and disposable instrumentation client
+        shell: bash
+        run: |
+          set -euo pipefail
+          umask 077
+          mkdir -p "$RUNNER_TEMP/media-input"
+          export MEDIA_PROBE_KEYSTORE="$RUNNER_TEMP/media-input/instrumentation.jks"
+          keytool -genkeypair -keystore "$MEDIA_PROBE_KEYSTORE" -alias probe -storepass android -keypass android -keyalg RSA -validity 2 -dname 'CN=Ephemeral Instrumentation Only'
+          python3 -c 'import PIL' || python3 -m pip install --user Pillow
+          bash driver/qa/clean-media/build.sh candidate "${{ matrix.feature }}" "$RUNNER_TEMP/result"
+      - name: Boot Android and verify the actual isolated process and decoded pixels
+        shell: bash
+        run: |
+          set -euo pipefail
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules; sudo udevadm trigger --name-match=kvm
+          test -r /dev/kvm && test -w /dev/kvm
+          cmd=$(find "$ANDROID_HOME/cmdline-tools" -name sdkmanager -type f | sort -V | tail -n1)
+          export PATH="$(dirname "$cmd"):$ANDROID_HOME/platform-tools:$ANDROID_HOME/emulator:$PATH"
+          image='system-images;android-30;google_apis;x86_64'
+          sdkmanager --install platform-tools emulator "$image"
+          avdmanager create avd -n clean-media -k "$image" --device pixel --force <<< no
+          emulator -avd clean-media -accel on -no-window -no-snapshot -no-boot-anim -no-audio -gpu off -cores 2 -memory 3072 > "$RUNNER_TEMP/emulator.log" 2>&1 &
+          pid=$!; trap 'adb emu kill >/dev/null 2>&1 || true; kill "$pid" 2>/dev/null || true' EXIT
+          timeout 360 bash -c 'adb wait-for-device; until [[ "$(adb shell getprop sys.boot_completed | tr -d "\r")" == 1 ]]; do sleep 2; done'
+          f="${{ matrix.feature }}"; o="$RUNNER_TEMP/result"
+          bash driver/qa/clean-media/run.sh "$o/$f-probe.apk" "$o/device.log"
+          mkdir -p reports; cp "$o/native.sha256" "$o/device.log" reports/; sha256sum "driver/qa/clean-media/patches/$f.patch" > reports/patch.sha256
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: clean-media-evidence-${{ matrix.feature }}
+          path: reports/
+          if-no-files-found: error
+          retention-days: 7

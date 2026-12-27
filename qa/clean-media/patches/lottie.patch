@@ -1,0 +1,420 @@
+diff --git a/packages/PlatformIsolation/Sources/IsolatedProcess/ProcessIsolatedBackend.swift b/packages/PlatformIsolation/Sources/IsolatedProcess/ProcessIsolatedBackend.swift
+index 86b38f8b..5cf77def 100644
+--- a/packages/PlatformIsolation/Sources/IsolatedProcess/ProcessIsolatedBackend.swift
++++ b/packages/PlatformIsolation/Sources/IsolatedProcess/ProcessIsolatedBackend.swift
+@@ -7,9 +7,13 @@ public final class ProcessIsolatedBackend: IsolatedBackend {
+     private let cpuSeconds: Int32?
+ 
+     #if os(Android)
+-    public init() { cpuSeconds = nil }
++    private let helpers: Set<String>?
+ 
+-    private func program(_ helper: IsolatedHelper) -> String? { helper.name }
++    public init(helpers: Set<String>? = nil) { self.helpers = helpers; cpuSeconds = nil }
++
++    private func program(_ helper: IsolatedHelper) -> String? {
++        helpers?.contains(helper.name) == false ? nil : helper.name
++    }
+     #else
+     private let directory: URL
+ 
+diff --git a/packages/TelegramHost/Android/build-media-native.sh b/packages/TelegramHost/Android/build-media-native.sh
+new file mode 100755
+index 00000000..c514652f
+--- /dev/null
++++ b/packages/TelegramHost/Android/build-media-native.sh
+@@ -0,0 +1,19 @@
++#!/usr/bin/env bash
++# Build a small helper-only DSO whose decoder and Telegram FFI share a single Rust handle table.
++set -euo pipefail
++root=$(cd "$(dirname "$0")/../../.." && pwd)
++out=${1:?provide a build directory}
++features=${2:?provide the Android helper feature}
++abi=${ANDROID_ABI:-arm64-v8a}
++case "$abi" in arm64-v8a) target=aarch64-linux-android ;; x86_64) target=x86_64-linux-android ;; *) echo "Unsupported Android ABI: $abi" >&2; exit 2 ;; esac
++mkdir -p "$out/lib"; out=$(cd "$out" && pwd)
++# The C++ adapter includes the header from precisely the source compiled here.
++if [[ ! -e "$root/submodules/tlottie/.git" ]]; then
++    git -C "$root" -c url.https://github.com/.insteadOf=git@github.com: submodule update --init --depth 1 -- submodules/tlottie
++fi
++pin=$(git -C "$root" rev-parse HEAD:submodules/tlottie)
++[[ $(git -C "$root/submodules/tlottie" rev-parse HEAD) == "$pin" && -s "$root/submodules/tlottie/include/tlottie.h" ]] &&
++    grep -Fq "tlottie?rev=$pin#$pin" "$root/rust/Cargo.lock" || { echo 'tlottie source/header pin mismatch' >&2; exit 1; }
++cargo ndk -t "$abi" --platform 28 build --locked --release --lib --package telegram-rust \
++    --features "$features" --target-dir "$out/target" --manifest-path "$root/rust/app/Cargo.toml"
++cp "$out/target/$target/release/libtelegram_rust.so" "$out/lib/"
+diff --git a/packages/TelegramXPC/Package.swift b/packages/TelegramXPC/Package.swift
+index f4ea163c..0d673098 100644
+--- a/packages/TelegramXPC/Package.swift
++++ b/packages/TelegramXPC/Package.swift
+@@ -7,6 +7,7 @@ let root = URL(fileURLWithPath: #filePath)
+     .deletingLastPathComponent()
+     .deletingLastPathComponent()
+ 
++let androidMedia = Context.environment["TELEGRAM_ANDROID_MEDIA_NATIVE"].flatMap { $0.isEmpty ? nil : $0 }
+ let tlottieLibrary = root.appendingPathComponent("core-xprojects/tlottie/build").path
+ let tlottieHeaders = root.appendingPathComponent("submodules/tlottie/include").path
+ 
+@@ -177,8 +178,8 @@ let package = Package(
+             name: "TLottieNative",
+             cxxSettings: [.unsafeFlags(["-I\(tlottieHeaders)"])],
+             linkerSettings: [
+-                .unsafeFlags(["-L\(tlottieLibrary)"]),
+-                .linkedLibrary("tlottie"),
++                .unsafeFlags(["-L" + (androidMedia ?? tlottieLibrary)]),
++                .linkedLibrary(androidMedia == nil ? "tlottie" : "telegram_rust"),
+             ] + ["ntdll", "userenv", "ws2_32", "dbghelp", "synchronization"].map { .linkedLibrary($0, .when(platforms: [.windows])) }),
+         .target(
+             name: "LottieRenderPortable",
+@@ -314,52 +315,42 @@ let package = Package(
+     cxxLanguageStandard: .cxx20
+ )
+ 
+-#if os(Linux) || os(Windows)
+-package.products.append(.executable(name: "LottieRenderService", targets: ["LottieRenderService"]))
+-package.targets += [
+-    .executableTarget(
+-        name: "LottieRenderService",
+-        dependencies: [
+-            "LottieRenderCore",
+-            "LottieRenderHelper",
+-            "LottieRenderPortable",
+-            .product(name: "IsolatedProcess", package: "PlatformIsolation"),
+-        ]),
+-    .testTarget(
+-        name: "LottieRenderProcessTests",
+-        dependencies: [
+-            "LottieRenderCore",
+-            "LottieRenderHelper",
+-            "LottieRenderPortable",
+-            "LottieRenderService",
+-            "LottieRenderXPC",
+-            .product(name: "BoundedInflateNative", package: "BoundedInflate"),
+-            .product(name: "IsolatedProcess", package: "PlatformIsolation"),
+-            .product(name: "IsolatedServiceChecks", package: "PlatformIsolation"),
+-            .product(name: "PlatformServices", package: "PlatformServices"),
+-        ]),
+-]
+-let withoutLottie: [String] = []
+-#else
+-let withoutLottie = ["LottieRenderPortable", "TLottieNative"]
+-#endif
+-
+ #if os(macOS)
+ let portableOnly = ProcessInfo.processInfo.environment["LOOM_PORTABLE"] == "1"
+ #else
+ let portableOnly = true
+ #endif
+ 
+-var hasWidgetClient = false
+ #if os(Linux) || os(Windows)
++let hasLottieService = true
+ let widgetSandbox = root.appendingPathComponent("third-party/widget-sandbox").path
+-hasWidgetClient = !FileManager.default.fileExists(atPath: widgetSandbox)
++let hasWidgetClient = !FileManager.default.fileExists(atPath: widgetSandbox)
+     || (try? String(contentsOfFile: widgetSandbox + "/Package.swift", encoding: .utf8))?.contains("#if os(macOS)") == true
++#else
++let hasWidgetClient = false
++let hasLottieService = androidMedia != nil
+ #endif
+ 
++if hasLottieService {
++    let service = "LottieRenderService"
++    let parts: [Target.Dependency] = ["LottieRenderCore", "LottieRenderPortable", .product(name: "IsolatedProcess", package: "PlatformIsolation")]
++    if androidMedia != nil {
++        package.products.append(.library(name: service, type: .dynamic, targets: [service]))
++        package.targets.append(.target(name: service, dependencies: parts, exclude: ["main.swift"]))
++    } else {
++        package.products.append(.executable(name: service, targets: [service]))
++        package.targets.append(.executableTarget(name: service, dependencies: parts))
++        package.targets.append(.testTarget(name: "LottieRenderProcessTests", dependencies: parts + [
++            "LottieRenderHelper", "LottieRenderService", "LottieRenderXPC", .product(name: "BoundedInflateNative", package: "BoundedInflate"),
++            .product(name: "IsolatedServiceChecks", package: "PlatformIsolation"),
++            .product(name: "PlatformServices", package: "PlatformServices"),
++        ]))
++    }
++}
++
+ if portableOnly {
+     var macOnly = ["HelperBootstrap", "LottieRenderServer", "LottieRenderXPCTests", "TLottie",
+-                   "WidgetEngineServer", "WidgetServiceServer", "WidgetServiceTests"] + withoutLottie
++                   "WidgetEngineServer", "WidgetServiceServer", "WidgetServiceTests"] + (hasLottieService ? [] : ["LottieRenderPortable", "TLottieNative"])
+     var macPackages: [String?] = ["PlatformMac", "twidget"]
+     if !hasWidgetClient {
+         macOnly += ["WidgetEngineXPC", "WidgetEngineXPCTests"]
+diff --git a/packages/TelegramXPC/Sources/LottieRenderService/ServiceEntry.swift b/packages/TelegramXPC/Sources/LottieRenderService/ServiceEntry.swift
+new file mode 100644
+index 00000000..f3b683ce
+--- /dev/null
++++ b/packages/TelegramXPC/Sources/LottieRenderService/ServiceEntry.swift
+@@ -0,0 +1,8 @@
++import IsolatedProcess
++import LottieRenderCore
++import LottieRenderPortable
++
++@_cdecl("isolated_helper_main")
++public func runLottieRenderHelper() {
++    ProcessIsolatedHelper.run(.lottieRender, work: LottieMemoryGate().answer)
++}
+diff --git a/packages/TelegramXPC/Sources/LottieRenderService/main.swift b/packages/TelegramXPC/Sources/LottieRenderService/main.swift
+index ded90e54..cbb0f866 100644
+--- a/packages/TelegramXPC/Sources/LottieRenderService/main.swift
++++ b/packages/TelegramXPC/Sources/LottieRenderService/main.swift
+@@ -1,7 +1 @@
+-import IsolatedProcess
+-import LottieRenderCore
+-import LottieRenderHelper
+-import LottieRenderPortable
+-
+-let gate = LottieMemoryGate()
+-ProcessIsolatedHelper.run(.lottieRender) { request, isCancelled in gate.answer(request, isCancelled: isCancelled) }
++runLottieRenderHelper()
+diff --git a/rust/Cargo.lock b/rust/Cargo.lock
+index eae085bf..affe53e0 100644
+--- a/rust/Cargo.lock
++++ b/rust/Cargo.lock
+@@ -1019,6 +1019,7 @@ dependencies = [
+  "telegram-webp-writer",
+  "telegram-windows-clipboard",
+  "telegram-zip-archive",
++ "tlottie",
+ ]
+ 
+ [[package]]
+@@ -1242,6 +1243,11 @@ dependencies = [
+ name = "telegram-zip-archive"
+ version = "0.1.0"
+ 
++[[package]]
++name = "tlottie"
++version = "1.0.6"
++source = "git+https://github.com/dkaraush/tlottie?rev=92df98dc209bc39b1e567ec74a8c86a0af5239de#92df98dc209bc39b1e567ec74a8c86a0af5239de"
++
+ [[package]]
+ name = "update-delta"
+ version = "0.1.0"
+diff --git a/rust/app/Cargo.toml b/rust/app/Cargo.toml
+index bb463b7a..c2009c43 100644
+--- a/rust/app/Cargo.toml
++++ b/rust/app/Cargo.toml
+@@ -8,7 +8,11 @@ publish = false
+ [lib]
+ crate-type = ["cdylib", "rlib"]
+ 
++[features]
++android-lottie-helper = ["dep:tlottie"]
++
+ [dependencies]
++tlottie = { git = "https://github.com/dkaraush/tlottie", rev = "92df98dc209bc39b1e567ec74a8c86a0af5239de", optional = true, features = ["c-api"] }
+ loom-bridge = { path = "../../packages/Loom/rust/bridge", default-features = false }
+ loom-wire-bytes = { path = "../../packages/Loom/rust/wire-bytes" }
+ movie-file = { path = "../movie-file" }
+diff --git a/rust/app/src/lib.rs b/rust/app/src/lib.rs
+index 72ddd227..0ad971b9 100644
+--- a/rust/app/src/lib.rs
++++ b/rust/app/src/lib.rs
+@@ -1,5 +1,8 @@
+ #![forbid(unsafe_code)]
+ 
++#[cfg(feature = "android-lottie-helper")]
++pub use tlottie;
++
+ mod album_grid;
+ mod assistant_motion;
+ mod blur;
+diff --git a/packages/TelegramHost/Android/AndroidManifest.xml b/packages/TelegramHost/Android/AndroidManifest.xml
+--- a/packages/TelegramHost/Android/AndroidManifest.xml
++++ b/packages/TelegramHost/Android/AndroidManifest.xml
+@@ -2,7 +2,8 @@
+     <uses-sdk android:minSdkVersion="28" android:targetSdkVersion="36"/>
+     <uses-permission android:name="android.permission.INTERNET"/>
+     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE"/>
+-    <application android:label="Telegram Loom" android:icon="@mipmap/icon" android:hasCode="true" android:extractNativeLibs="true" android:allowBackup="false" android:debuggable="true" android:theme="@style/Telegram">
++    <application android:name="org.telegram.loom.android.MediaApplication" android:label="Telegram Loom" android:icon="@mipmap/icon" android:hasCode="true" android:extractNativeLibs="true" android:allowBackup="false" android:debuggable="true" android:theme="@style/Telegram">
++        <service android:name="org.telegram.platform.isolated.LottieRenderService" android:process=":lottie_render" android:isolatedProcess="true" android:exported="false"/>
+         <activity android:name="org.telegram.loom.android.LoomHostActivity" android:exported="true" android:launchMode="singleTask" android:windowSoftInputMode="adjustResize" android:configChanges="orientation|keyboard|keyboardHidden|screenSize|smallestScreenSize|screenLayout|density|uiMode|fontScale|locale|layoutDirection">
+             <meta-data android:name="android.app.lib_name" android:value="loomhost"/>
+             <intent-filter>
+diff --git a/packages/TelegramHost/Android/java/org/telegram/loom/android/MediaApplication.java b/packages/TelegramHost/Android/java/org/telegram/loom/android/MediaApplication.java
+new file mode 100644
+--- /dev/null
++++ b/packages/TelegramHost/Android/java/org/telegram/loom/android/MediaApplication.java
+@@ -0,0 +1,16 @@
++package org.telegram.loom.android;
++
++import android.app.Application;
++import org.telegram.platform.isolated.IsolatedServiceConnection;
++
++public final class MediaApplication extends Application {
++    @Override public void onCreate() {
++        super.onCreate();
++        // Isolated helper processes must not initialize the client or cache its context.
++        if (getProcessName().equals(getApplicationInfo().processName)) {
++            System.loadLibrary("MediaContext");
++            remember(IsolatedServiceConnection.class);
++        }
++    }
++    private native void remember(Class<?> connection);
++}
+diff --git a/packages/TelegramHost/Android/java/org/telegram/platform/isolated/LottieRenderService.java b/packages/TelegramHost/Android/java/org/telegram/platform/isolated/LottieRenderService.java
+new file mode 100644
+--- /dev/null
++++ b/packages/TelegramHost/Android/java/org/telegram/platform/isolated/LottieRenderService.java
+@@ -0,0 +1,3 @@
++package org.telegram.platform.isolated;
++
++public final class LottieRenderService extends IsolatedHelperService {}
+diff --git a/packages/TelegramHost/Android/media-context.c b/packages/TelegramHost/Android/media-context.c
+new file mode 100644
+--- /dev/null
++++ b/packages/TelegramHost/Android/media-context.c
+@@ -0,0 +1,37 @@
++// Keep Java references only. Loading the Swift client from Application.onCreate
++// would bind CoreFoundation's program thread to the main Looper instead of Loom.
++#include <jni.h>
++#include <stdatomic.h>
++#include <stdbool.h>
++
++static _Atomic(JavaVM *) ready_vm;
++static jobject application;
++static jclass connection;
++
++JNIEXPORT void JNICALL Java_org_telegram_loom_android_MediaApplication_remember(JNIEnv *env, jobject app, jclass service) {
++    JavaVM *vm = NULL;
++    if (atomic_load(&ready_vm) || (*env)->GetJavaVM(env, &vm) != JNI_OK) return;
++    application = (*env)->NewGlobalRef(env, app);
++    if (!application) return;
++    connection = (*env)->NewGlobalRef(env, service);
++    if (!connection) { (*env)->DeleteGlobalRef(env, application); return; }
++    atomic_store_explicit(&ready_vm, vm, memory_order_release);
++}
++
++// The application thread calls this only after Loom loads libTelegram normally.
++// Register the existing PlatformIsolation method; there is no second transport.
++__attribute__((visibility("default"))) bool telegram_android_bind_media(void (*attach)(JNIEnv *, jclass)) {
++    JavaVM *vm = atomic_load_explicit(&ready_vm, memory_order_acquire);
++    JNIEnv *env = NULL;
++    if (!vm) return false;
++    jint status = (*vm)->GetEnv(vm, (void **)&env, JNI_VERSION_1_6);
++    bool attached = status == JNI_EDETACHED;
++    if ((attached && (*vm)->AttachCurrentThread(vm, &env, NULL) != JNI_OK) || (!attached && status != JNI_OK)) return false;
++    JNINativeMethod method = { "attach", "()V", (void *)attach };
++    jmethodID install = (*env)->GetStaticMethodID(env, connection, "install", "(Landroid/content/Context;)V");
++    bool ok = install && (*env)->RegisterNatives(env, connection, &method, 1) == JNI_OK;
++    if (ok) (*env)->CallStaticVoidMethod(env, connection, install, application);
++    if ((*env)->ExceptionCheck(env)) { (*env)->ExceptionClear(env); ok = false; }
++    if (attached) (*vm)->DetachCurrentThread(vm);
++    return ok;
++}
+diff --git a/packages/TelegramHost/Sources/CAndroidProcess/android_process.c b/packages/TelegramHost/Sources/CAndroidProcess/android_process.c
+--- a/packages/TelegramHost/Sources/CAndroidProcess/android_process.c
++++ b/packages/TelegramHost/Sources/CAndroidProcess/android_process.c
+@@ -2,6 +2,12 @@
+ 
+ #ifdef __ANDROID__
+ #include <stdbool.h>
++#include <jni.h>
++extern void Java_org_telegram_platform_isolated_IsolatedServiceConnection_attach(JNIEnv *, jclass);
++extern bool telegram_android_bind_media(void (*)(JNIEnv *, jclass));
++bool telegram_android_install_media(void) {
++    return telegram_android_bind_media(Java_org_telegram_platform_isolated_IsolatedServiceConnection_attach);
++}
+ #include <string.h>
+ #include <unistd.h>
+ 
+diff --git a/packages/TelegramHost/Sources/CAndroidProcess/include/android_process.h b/packages/TelegramHost/Sources/CAndroidProcess/include/android_process.h
+--- a/packages/TelegramHost/Sources/CAndroidProcess/include/android_process.h
++++ b/packages/TelegramHost/Sources/CAndroidProcess/include/android_process.h
+@@ -1,4 +1,6 @@
+ #pragma once
+ #ifdef __ANDROID__
++#include <stdbool.h>
++bool telegram_android_install_media(void);
+ void set_program_path(const char *_Nonnull path, const char *_Nonnull name);
+ #endif
+diff --git a/packages/TelegramHost/Sources/TelegramAndroid/TelegramAndroid.swift b/packages/TelegramHost/Sources/TelegramAndroid/TelegramAndroid.swift
+--- a/packages/TelegramHost/Sources/TelegramAndroid/TelegramAndroid.swift
++++ b/packages/TelegramHost/Sources/TelegramAndroid/TelegramAndroid.swift
+@@ -1,6 +1,7 @@
+ import CLoomHost
+ import CAndroidProcess
+ import Foundation
++import IsolatedProcess
+ import LoomDesktop
+ import PlatformServices
+ import TelegramStart
+@@ -21,7 +22,8 @@
+     let isSample = arguments.contains("--sample"), usesTestServers = arguments.contains("--test-servers")
+     arguments.removeAll { ["--sample", "--test-servers"].contains($0) }
+     do {
+-        Platform.install(Platform.headless(input: WindowInput.start(), films: StartFilms.make()))
++        let helpers: Set<String> = telegram_android_install_media() ? ["LottieRenderService"] : []
++        Platform.install(Platform.headless(isolatedHelpers: ProcessIsolatedBackend(helpers: helpers), input: WindowInput.start(), films: StartFilms.make()))
+         let program = try LoomHostProgram(TelegramStart.windowArguments(arguments, keptIn: folder), size: TelegramStart.size)
+         let start = try TelegramStart(folder: isSample ? files.appendingPathComponent("sample") : folder, size: program.size, usesTestServers: usesTestServers, warn: report)
+         start.start(sample: isSample ? files.appendingPathComponent("sample-media").path : nil)
+diff --git a/packages/TelegramHost/Package.swift b/packages/TelegramHost/Package.swift
+--- a/packages/TelegramHost/Package.swift
++++ b/packages/TelegramHost/Package.swift
+@@ -119,9 +119,13 @@
+ )
+ 
+ if androidLibrary != nil {
++    let mediaNative = Context.environment["TELEGRAM_ANDROID_MEDIA_NATIVE"] ?? Context.packageDirectory + "/.build/android/media-native/lib"
++    for name in ["PlatformIsolation", "TelegramXPC"] where !(screens + packages + helperPackages).contains(name) {
++        package.dependencies.append(.package(name: name, path: "../" + name))
++    }
+     package.products = [.library(name: "Telegram", type: .dynamic, targets: ["TelegramAndroid"])]
+     package.targets = package.targets.filter { $0.name == "TelegramStart" } + [
+         .target(name: "CAndroidProcess"),
+-        .target(name: "TelegramAndroid", dependencies: ["CAndroidProcess", "TelegramStart", .product(name: "CLoomHost", package: "Loom"), .product(name: "LoomDesktopHost", package: "LoomDesktop"), .product(name: "PlatformServices", package: "PlatformServices")], linkerSettings: [.unsafeFlags(["-Xlinker", "--version-script=\(Context.packageDirectory)/Android/exports.map"])]),
++        .target(name: "TelegramAndroid", dependencies: ["CAndroidProcess", "TelegramStart", .product(name: "IsolatedProcess", package: "PlatformIsolation"), .product(name: "CLoomHost", package: "Loom"), .product(name: "LoomDesktopHost", package: "LoomDesktop"), .product(name: "PlatformServices", package: "PlatformServices")], linkerSettings: [.unsafeFlags(["-L" + mediaNative, "-Xlinker", "--version-script=\(Context.packageDirectory)/Android/exports.map"]), .linkedLibrary("MediaContext")]),
+     ]
+ }
+diff --git a/packages/TelegramHost/Android/build.sh b/packages/TelegramHost/Android/build.sh
+--- a/packages/TelegramHost/Android/build.sh
++++ b/packages/TelegramHost/Android/build.sh
+@@ -27,6 +27,7 @@
+ export LOOM_PORTABLE=1
+ export PYTHON="${PYTHON:-$(python3 -c 'import sys; print(sys.executable)')}"
+ export LOOM_ANDROID_HOST="${LOOM_ANDROID_HOST:-$loom/target/aarch64-linux-android/release}"
++export TELEGRAM_ANDROID_MEDIA_NATIVE="${TELEGRAM_ANDROID_MEDIA_NATIVE:-$scratch/media-native/lib}"
+ products="${PRODUCTS:-}"
+ 
+ if [[ "${SKIP_SWIFT:-0}" != 1 ]]; then
+@@ -36,12 +37,16 @@
+     export TELEGRAM_ENGINE="$(cd "${ENGINE:-$TELEGRAM_ENGINE}" && pwd)"
+     export CLIENT_NATIVE_LIBRARY="$TELEGRAM_ENGINE/native/target/aarch64-linux-android/release"
+ fi
+-build=(swift build --package-path "$host" --scratch-path "$scratch/swift" --swift-sdk "swift-${swift_version}_android" --triple aarch64-unknown-linux-android28 --toolset "$host/Android/toolset.json" -c "$configuration" --product Telegram)
++build=(swift build --package-path "$host" --scratch-path "$scratch/swift" --swift-sdk "swift-${swift_version}_android" --triple aarch64-unknown-linux-android28 --toolset "$host/Android/toolset.json" -c "$configuration")
+ 
+ if [[ "${SKIP_SWIFT:-0}" != 1 ]]; then
+     (cd "$TELEGRAM_ENGINE/native" && cargo ndk -t arm64-v8a --platform 28 build --release --lib -j "$jobs")
+     (cd "$loom" && cargo ndk -t arm64-v8a --platform 28 build --release --locked -p loomhost -j "$jobs")
+-    "${build[@]}" --jobs "$jobs"
++    bash "$here/build-media-native.sh" "$(dirname "$TELEGRAM_ANDROID_MEDIA_NATIVE")" android-lottie-helper
++    "$ndk/bin/aarch64-linux-android28-clang" -std=c11 -Oz -shared -fPIC -fvisibility=hidden \
++        -Wl,-soname,libMediaContext.so,-z,max-page-size=16384,--no-undefined "$here/media-context.c" -o "$TELEGRAM_ANDROID_MEDIA_NATIVE/libMediaContext.so"
++    "${build[@]}" --product Telegram --jobs "$jobs"
++    "${build[@]}" --product LottieRenderService --jobs "$jobs"
+ fi
+ if [[ -z "$products" ]]; then products="$("${build[@]}" --show-bin-path)"; fi
+ [[ -f "$products/libTelegram.so" ]] || { echo "$products has no libTelegram.so"; exit 1; }
+@@ -52,14 +57,14 @@
+ 
+ python3 -B -I "$root/skins/pack.py" --official
+ python3 -B "$here/pack.py" files --products "$products" --configuration "$configuration" --folder "$apk/app" --archive "$apk/assets/app.tar"
+-python3 -B "$here/pack.py" libraries --readelf "$ndk/bin/llvm-readelf" --system "$sysroot/28" --search "$products" --search "$LOOM_ANDROID_HOST" --search "$runtime" --search "$sysroot" --output "$apk/lib/arm64-v8a" "$LOOM_ANDROID_HOST/libloomhost.so" "$products/libTelegram.so"
++python3 -B "$here/pack.py" libraries --readelf "$ndk/bin/llvm-readelf" --system "$sysroot/28" --search "$products" --search "$TELEGRAM_ANDROID_MEDIA_NATIVE" --search "$LOOM_ANDROID_HOST" --search "$runtime" --search "$sysroot" --output "$apk/lib/arm64-v8a" "$LOOM_ANDROID_HOST/libloomhost.so" "$products/libTelegram.so" "$products/libLottieRenderService.so"
+ 
+ icon="$root/Telegram-Mac/Assets.xcassets/AppIcon.appiconset/Logo_512.png"
+ for density in mdpi:48 hdpi:72 xhdpi:96 xxhdpi:144 xxxhdpi:192; do
+     mkdir -p "$apk/icons/mipmap-${density%:*}"
+     sips -Z "${density#*:}" "$icon" --out "$apk/icons/mipmap-${density%:*}/icon.png" > /dev/null
+ done
+-find "$loom/java" -name '*.java' -print0 | xargs -0 javac --release 11 -Xlint:-options -classpath "$platform" -d "$apk/classes"
++find "$loom/java" "$here/java" "$root/packages/PlatformIsolation/Android/java" -name '*.java' -print0 | xargs -0 javac --release 11 -Xlint:-options -classpath "$platform" -d "$apk/classes"
+ find "$apk/classes" -name '*.class' -print0 | xargs -0 d8 --min-api 28 --lib "$platform" --output "$apk"
+ aapt2 compile --dir "$here/res" -o "$apk/res.zip"
+ aapt2 compile --dir "$apk/icons" -o "$apk/icons.zip"
