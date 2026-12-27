@@ -10,7 +10,7 @@ from pathlib import Path
 
 import files
 from files import extended, read, write
-from generated import generated_sources, source_stamp
+from generated import build_workers, generated_sources, source_stamp
 
 HERE = Path(__file__).resolve().parent
 REPO = HERE.parent.parent
@@ -142,8 +142,16 @@ def reduced_lean_io(source):
 
 def generated_api(cache):
     tree = cache / "generator"
+    companion = tree / "submodules/TelegramApi/Sources/DeserializeFunctionResponse.swift"
     revision = extended(tree / "revision.stamp")
-    changed = not revision.is_file() or revision.read_bytes() != GENERATOR_REVISION.encode()
+    changed = not revision.is_file() or revision.read_bytes() != GENERATOR_REVISION.encode() or not extended(companion).is_file()
+    scheme = read(SUB / "TelegramApi/swift_scheme.tl")
+    inputs = GENERATOR_REVISION + "\0" + scheme
+    output = cache / "api"
+    stamp = cache / "api.stamp"
+    regenerate = not stamp.is_file() or stamp.read_text() != source_stamp(inputs, output)
+    if not changed and not regenerate:
+        return output, companion
     if changed:
         if os.path.lexists(extended(tree)):
             files.remove(extended(tree))
@@ -153,18 +161,16 @@ def generated_api(cache):
             sys.exit("the pure-Swift generator is missing from the telegram-ios history")
     package = tree / "build-system/SwiftTL"
     build = ["swift", "build", "-c", "release", "--package-path", package]
+    if "ENGINE_BUILD_JOBS" in os.environ:
+        build += ["--jobs", str(build_workers())]
     program = Path(run(*build, "--show-bin-path", stdout=subprocess.PIPE, encoding="utf-8").stdout.strip()) / ("SwiftTL.exe" if sys.platform == "win32" else "SwiftTL")
     if changed or not program.is_file():
         revision.unlink(missing_ok=True)
-        run(*build, stdout=subprocess.DEVNULL)
+        run(*build)
         if not program.is_file():
             sys.exit("SwiftTL did not build its program")
         write(revision, GENERATOR_REVISION)
-    scheme = read(SUB / "TelegramApi/swift_scheme.tl")
-    inputs = GENERATOR_REVISION + "\0" + scheme
-    output = cache / "api"
-    stamp = cache / "api.stamp"
-    if not stamp.is_file() or stamp.read_text() != source_stamp(inputs, output):
+    if regenerate:
         stamp.unlink(missing_ok=True)
         shutil.rmtree(output, ignore_errors=True)
         output.mkdir(parents=True)
@@ -175,7 +181,7 @@ def generated_api(cache):
             sys.exit("SwiftTL did not generate the TelegramApi sources")
         write(source, source_stamp(inputs, output))
         files.rename(source, stamp)
-    return output, tree / "submodules/TelegramApi/Sources/DeserializeFunctionResponse.swift"
+    return output, companion
 
 
 def copy_generated(base, cache):

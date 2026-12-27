@@ -1,0 +1,46 @@
+diff --git a/Devkit/android/platform/src/activity.rs b/Devkit/android/platform/src/activity.rs
+--- a/Devkit/android/platform/src/activity.rs
++++ b/Devkit/android/platform/src/activity.rs
+@@ -160,6 +160,14 @@
+     text(jni_str!("installStamp")).unwrap_or_default()
+ }
+ 
++/// Run the application-side Java bootstrap on the native program thread.
++pub fn install_app_services() -> bool {
++    with_activity(|env, activity| {
++        let app = env.call_method(activity, jni_str!("getApplication"), jni_sig!("()Landroid/app/Application;"), &[])?.l()?;
++        env.call_method(&app, jni_str!("installMediaServices"), jni_sig!("()V"), &[]).map(drop)
++    }).is_some()
++}
++
+ pub fn cache_path() -> Option<PathBuf> {
+     text(jni_str!("cachePath")).map(PathBuf::from)
+ }
+diff --git a/Devkit/android/platform/src/lib.rs b/Devkit/android/platform/src/lib.rs
+--- a/Devkit/android/platform/src/lib.rs
++++ b/Devkit/android/platform/src/lib.rs
+@@ -12,7 +12,7 @@
+ mod text_input;
+ mod window;
+ 
+-pub use activity::{app, cache_path, end, init, install_stamp};
++pub use activity::{app, cache_path, end, init, install_app_services, install_stamp};
+ 
+ use gpui::{Platform, PlatformTextSystem};
+ use std::{rc::Rc, sync::Arc};
+diff --git a/Devkit/android/host/src/program.rs b/Devkit/android/host/src/program.rs
+--- a/Devkit/android/host/src/program.rs
++++ b/Devkit/android/host/src/program.rs
+@@ -46,6 +46,12 @@
+     let program = unsafe { libc::dlopen(PROGRAM.as_ptr(), libc::RTLD_NOW | libc::RTLD_GLOBAL) };
+     anyhow::ensure!(!program.is_null(), "dlopen: {}", loader_error());
+     LOADED.store(program, Ordering::Release);
++    // A preload on Android's main Looper would give CoreFoundation the wrong program thread.
++    if gpui_platform::install_app_services() {
++        log::info!("isolated media bootstrap ready");
++    } else {
++        log::error!("isolated media bootstrap unavailable");
++    }
+     let entry = unsafe { libc::dlsym(program, ENTRY.as_ptr()) };
+     anyhow::ensure!(!entry.is_null(), "dlsym: {}", loader_error());
+     let entry = unsafe { std::mem::transmute::<*mut c_void, extern "C" fn()>(entry) };

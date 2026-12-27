@@ -1,4 +1,4 @@
 {
-    global: telegram_android_main; _CFIsMainThread;
+    global: telegram_android_main; _CFIsMainThread; Java_org_telegram_platform_isolated_IsolatedServiceConnection_attach;
     local: *;
 };

@@ -1,0 +1,619 @@
+diff --git a/Devkit/android/Cargo.lock b/Devkit/android/Cargo.lock
+index 4c61671c..d1039641 100644
+--- a/Devkit/android/Cargo.lock
++++ b/Devkit/android/Cargo.lock
+@@ -315,6 +315,10 @@ version = "0.2.2"
+ source = "registry+https://github.com/rust-lang/crates.io-index"
+ checksum = "f079e83a288787bcd14a6aea84cee5c87a67c5a3e660c30f557a3d24761b3527"
+ 
++[[package]]
++name = "code-highlight"
++version = "0.1.0"
++
+ [[package]]
+ name = "codespan-reporting"
+ version = "0.13.1"
+@@ -1917,6 +1921,13 @@ dependencies = [
+  "loom-wire-bytes",
+ ]
+ 
++[[package]]
++name = "loom-mini-app-rules"
++version = "0.1.0"
++dependencies = [
++ "telegram-characters",
++]
++
+ [[package]]
+ name = "loom-model-payload"
+ version = "0.1.0"
+@@ -2132,6 +2143,7 @@ dependencies = [
+  "rustix",
+  "safer-ffi",
+  "tar",
++ "telegram-rust",
+  "tiny-skia",
+  "unicode-bidi",
+ ]
+@@ -2233,6 +2245,10 @@ dependencies = [
+  "simd-adler32",
+ ]
+ 
++[[package]]
++name = "movie-file"
++version = "0.1.0"
++
+ [[package]]
+ name = "moxcms"
+ version = "0.8.2"
+@@ -2512,6 +2528,13 @@ version = "1.21.4"
+ source = "registry+https://github.com/rust-lang/crates.io-index"
+ checksum = "9f7c3e4beb33f85d45ae3e3a1792185706c8e16d043238c593331cc7cd313b50"
+ 
++[[package]]
++name = "open-type"
++version = "0.1.0"
++dependencies = [
++ "path-raster",
++]
++
+ [[package]]
+ name = "ordered-float"
+ version = "5.5.1"
+@@ -2584,6 +2607,10 @@ version = "0.2.3"
+ source = "registry+https://github.com/rust-lang/crates.io-index"
+ checksum = "2ee67f1008b1ba2321834326597b8e186293b049a023cdef258527550b9935b4"
+ 
++[[package]]
++name = "path-raster"
++version = "0.1.0"
++
+ [[package]]
+ name = "percent-encoding"
+ version = "2.3.2"
+@@ -3521,6 +3548,486 @@ dependencies = [
+  "libc",
+ ]
+ 
++[[package]]
++name = "telegram-agent-markup"
++version = "0.1.0"
++
++[[package]]
++name = "telegram-album-grid"
++version = "0.1.0"
++
++[[package]]
++name = "telegram-assistant-motion"
++version = "0.1.0"
++
++[[package]]
++name = "telegram-call-pixels"
++version = "0.1.0"
++
++[[package]]
++name = "telegram-canvas-strokes"
++version = "0.1.0"
++
++[[package]]
++name = "telegram-characters"
++version = "0.1.0"
++
++[[package]]
++name = "telegram-chart-columns"
++version = "0.1.0"
++dependencies = [
++ "telegram-characters",
++]
++
++[[package]]
++name = "telegram-chat-changes"
++version = "0.1.0"
++
++[[package]]
++name = "telegram-chat-position"
++version = "0.1.0"
++
++[[package]]
++name = "telegram-clipboard-pictures"
++version = "0.1.0"
++
++[[package]]
++name = "telegram-currency-format"
++version = "0.1.0"
++
++[[package]]
++name = "telegram-document-records"
++version = "0.1.0"
++dependencies = [
++ "telegram-characters",
++ "telegram-encodings",
++ "telegram-host-names",
++]
++
++[[package]]
++name = "telegram-document-text"
++version = "0.1.0"
++dependencies = [
++ "telegram-characters",
++ "telegram-encodings",
++]
++
++[[package]]
++name = "telegram-draft-blocks"
++version = "0.1.0"
++
++[[package]]
++name = "telegram-draft-edits"
++version = "0.1.0"
++dependencies = [
++ "telegram-characters",
++ "telegram-draft-marks",
++]
++
++[[package]]
++name = "telegram-draft-marks"
++version = "0.1.0"
++
++[[package]]
++name = "telegram-duck-wire"
++version = "0.1.0"
++
++[[package]]
++name = "telegram-emoji-glyphs"
++version = "0.1.0"
++dependencies = [
++ "telegram-characters",
++]
++
++[[package]]
++name = "telegram-encodings"
++version = "0.1.0"
++
++[[package]]
++name = "telegram-export-archive"
++version = "0.1.0"
++
++[[package]]
++name = "telegram-export-text"
++version = "0.1.0"
++dependencies = [
++ "telegram-characters",
++]
++
++[[package]]
++name = "telegram-folder-badges"
++version = "0.1.0"
++
++[[package]]
++name = "telegram-frame-pixels"
++version = "0.1.0"
++dependencies = [
++ "telegram-picture-filters",
++]
++
++[[package]]
++name = "telegram-host-names"
++version = "0.1.0"
++dependencies = [
++ "telegram-characters",
++]
++
++[[package]]
++name = "telegram-html-preview"
++version = "0.1.0"
++dependencies = [
++ "telegram-characters",
++]
++
++[[package]]
++name = "telegram-image-blur"
++version = "0.1.0"
++
++[[package]]
++name = "telegram-images"
++version = "0.1.0"
++dependencies = [
++ "telegram-tiff-pictures",
++]
++
++[[package]]
++name = "telegram-jpeg-writer"
++version = "0.1.0"
++
++[[package]]
++name = "telegram-markdown-article"
++version = "0.1.0"
++dependencies = [
++ "telegram-characters",
++ "telegram-document-records",
++]
++
++[[package]]
++name = "telegram-media-checks"
++version = "0.1.0"
++
++[[package]]
++name = "telegram-media-mix"
++version = "0.1.0"
++dependencies = [
++ "telegram-frame-pixels",
++]
++
++[[package]]
++name = "telegram-menu-icons"
++version = "0.1.0"
++
++[[package]]
++name = "telegram-message-parts"
++version = "0.1.0"
++dependencies = [
++ "telegram-characters",
++ "telegram-draft-marks",
++]
++
++[[package]]
++name = "telegram-message-search"
++version = "0.1.0"
++dependencies = [
++ "telegram-characters",
++]
++
++[[package]]
++name = "telegram-model-wireframe"
++version = "0.1.0"
++
++[[package]]
++name = "telegram-models"
++version = "0.1.0"
++
++[[package]]
++name = "telegram-neural-motion"
++version = "0.1.0"
++
++[[package]]
++name = "telegram-news-avatars"
++version = "0.1.0"
++
++[[package]]
++name = "telegram-news-changes"
++version = "0.1.0"
++dependencies = [
++ "telegram-characters",
++]
++
++[[package]]
++name = "telegram-notification-store"
++version = "0.1.0"
++dependencies = [
++ "telegram-characters",
++]
++
++[[package]]
++name = "telegram-particles"
++version = "0.1.0"
++
++[[package]]
++name = "telegram-pdf"
++version = "0.1.0"
++dependencies = [
++ "path-raster",
++ "telegram-characters",
++ "telegram-picture-compression",
++]
++
++[[package]]
++name = "telegram-photo-editing"
++version = "0.1.0"
++
++[[package]]
++name = "telegram-picture-compression"
++version = "0.1.0"
++
++[[package]]
++name = "telegram-picture-filters"
++version = "0.1.0"
++
++[[package]]
++name = "telegram-pixel-buffer"
++version = "0.1.0"
++
++[[package]]
++name = "telegram-plain-pictures"
++version = "0.1.0"
++dependencies = [
++ "telegram-tiff-pictures",
++]
++
++[[package]]
++name = "telegram-png-pixels"
++version = "0.1.0"
++dependencies = [
++ "telegram-zip-archive",
++]
++
++[[package]]
++name = "telegram-png-writer"
++version = "0.1.0"
++dependencies = [
++ "telegram-zip-archive",
++]
++
++[[package]]
++name = "telegram-qr-reader"
++version = "0.1.0"
++
++[[package]]
++name = "telegram-qr-writer"
++version = "0.1.0"
++
++[[package]]
++name = "telegram-quote-slices"
++version = "0.1.0"
++
++[[package]]
++name = "telegram-reveal-plan"
++version = "0.1.0"
++dependencies = [
++ "telegram-text-reveal",
++]
++
++[[package]]
++name = "telegram-rich-text-copy"
++version = "0.1.0"
++
++[[package]]
++name = "telegram-rust"
++version = "0.1.0"
++dependencies = [
++ "code-highlight",
++ "loom-bridge",
++ "loom-mini-app-rules",
++ "loom-wire-bytes",
++ "movie-file",
++ "open-type",
++ "telegram-agent-markup",
++ "telegram-album-grid",
++ "telegram-assistant-motion",
++ "telegram-call-pixels",
++ "telegram-canvas-strokes",
++ "telegram-chart-columns",
++ "telegram-chat-changes",
++ "telegram-chat-position",
++ "telegram-clipboard-pictures",
++ "telegram-currency-format",
++ "telegram-document-records",
++ "telegram-document-text",
++ "telegram-draft-blocks",
++ "telegram-draft-edits",
++ "telegram-duck-wire",
++ "telegram-emoji-glyphs",
++ "telegram-encodings",
++ "telegram-export-archive",
++ "telegram-folder-badges",
++ "telegram-frame-pixels",
++ "telegram-host-names",
++ "telegram-html-preview",
++ "telegram-image-blur",
++ "telegram-images",
++ "telegram-jpeg-writer",
++ "telegram-markdown-article",
++ "telegram-media-checks",
++ "telegram-media-mix",
++ "telegram-menu-icons",
++ "telegram-message-parts",
++ "telegram-message-search",
++ "telegram-model-wireframe",
++ "telegram-models",
++ "telegram-neural-motion",
++ "telegram-news-avatars",
++ "telegram-news-changes",
++ "telegram-notification-store",
++ "telegram-particles",
++ "telegram-pdf",
++ "telegram-photo-editing",
++ "telegram-picture-compression",
++ "telegram-picture-filters",
++ "telegram-pixel-buffer",
++ "telegram-plain-pictures",
++ "telegram-png-pixels",
++ "telegram-png-writer",
++ "telegram-qr-reader",
++ "telegram-qr-writer",
++ "telegram-quote-slices",
++ "telegram-reveal-plan",
++ "telegram-rich-text-copy",
++ "telegram-selection-copy",
++ "telegram-skin-folder",
++ "telegram-sound",
++ "telegram-sound-speed",
++ "telegram-source-diff",
++ "telegram-speech-features",
++ "telegram-sticker-colors",
++ "telegram-sticker-frames",
++ "telegram-subject-cutout",
++ "telegram-svg",
++ "telegram-text-paste",
++ "telegram-text-reveal",
++ "telegram-text-runs",
++ "telegram-theme-filter",
++ "telegram-video-thumbnail",
++ "telegram-video-trim",
++ "telegram-webp-writer",
++ "telegram-windows-clipboard",
++ "telegram-zip-archive",
++]
++
++[[package]]
++name = "telegram-selection-copy"
++version = "0.1.0"
++dependencies = [
++ "telegram-characters",
++ "telegram-draft-marks",
++]
++
++[[package]]
++name = "telegram-shared-links"
++version = "0.1.0"
++
++[[package]]
++name = "telegram-skin-folder"
++version = "0.1.0"
++dependencies = [
++ "telegram-characters",
++]
++
++[[package]]
++name = "telegram-sound"
++version = "0.1.0"
++
++[[package]]
++name = "telegram-sound-speed"
++version = "0.1.0"
++
++[[package]]
++name = "telegram-source-diff"
++version = "0.1.0"
++dependencies = [
++ "telegram-characters",
++]
++
++[[package]]
++name = "telegram-speech-features"
++version = "0.1.0"
++
++[[package]]
++name = "telegram-sticker-colors"
++version = "0.1.0"
++
++[[package]]
++name = "telegram-sticker-frames"
++version = "0.1.0"
++
++[[package]]
++name = "telegram-subject-cutout"
++version = "0.1.0"
++
++[[package]]
++name = "telegram-svg"
++version = "0.1.0"
++dependencies = [
++ "path-raster",
++]
++
++[[package]]
++name = "telegram-text-paste"
++version = "0.1.0"
++dependencies = [
++ "telegram-characters",
++]
++
++[[package]]
++name = "telegram-text-reveal"
++version = "0.1.0"
++
++[[package]]
++name = "telegram-text-runs"
++version = "0.1.0"
++dependencies = [
++ "telegram-characters",
++ "telegram-shared-links",
++]
++
++[[package]]
++name = "telegram-theme-filter"
++version = "0.1.0"
++
++[[package]]
++name = "telegram-tiff-pictures"
++version = "0.1.0"
++dependencies = [
++ "telegram-picture-compression",
++]
++
++[[package]]
++name = "telegram-video-thumbnail"
++version = "0.1.0"
++
++[[package]]
++name = "telegram-video-trim"
++version = "0.1.0"
++
++[[package]]
++name = "telegram-webp-writer"
++version = "0.1.0"
++
++[[package]]
++name = "telegram-windows-clipboard"
++version = "0.1.0"
++dependencies = [
++ "telegram-characters",
++ "telegram-export-text",
++]
++
++[[package]]
++name = "telegram-zip-archive"
++version = "0.1.0"
++
+ [[package]]
+ name = "tempfile"
+ version = "3.27.0"
+diff --git a/Devkit/android/check-exports.sh b/Devkit/android/check-exports.sh
+index 92e8542..daf0b92 100755
+--- a/Devkit/android/check-exports.sh
++++ b/Devkit/android/check-exports.sh
+@@ -2,19 +2,23 @@
+ set -eu
+ cd "$(dirname "$0")"
+ tools="$ANDROID_NDK_HOME/toolchains/llvm/prebuilt/$(uname -s | tr '[:upper:]' '[:lower:]')-x86_64/bin"
+-header=../desktop/Sources/CLoomHost/include/loom_host.h
++host_header=../desktop/Sources/CLoomHost/include/loom_host.h
++telegram_header=../../../TelegramRust/Sources/CTelegramRust/telegram_rust.h
+ library=${1:-target/aarch64-linux-android/release/libloomhost.so}
+ windows_only=loom_host_keep_shaders
+ scratch=$(mktemp -d)
+ trap 'rm -rf "$scratch"' EXIT
+-"$tools/clang" --target=aarch64-linux-android28 -x c -fsyntax-only "$header"
+-"$tools/clang" --target=aarch64-linux-android28 -x c -fsyntax-only -Xclang -ast-dump=json "$header" > "$scratch/header.json"
+-python3 -I -c '
++for header in "$host_header" "$telegram_header"; do
++    "$tools/clang" --target=aarch64-linux-android28 -x c -fsyntax-only "$header"
++    "$tools/clang" --target=aarch64-linux-android28 -x c -fsyntax-only -Xclang -ast-dump=json "$header" > "$scratch/header.json"
++    python3 -I -c '
+ import json, sys
+ for node in json.load(open(sys.argv[1]))["inner"]:
+-    if node.get("kind") == "FunctionDecl" and node.get("name", "").startswith("loom_") and node.get("storageClass") != "static":
++    if node.get("kind") == "FunctionDecl" and node.get("name", "").startswith(("loom_", "telegram_")) and node.get("storageClass") != "static":
+         print(node["name"])
+-' "$scratch/header.json" | grep -vx "$windows_only" | sort -u > "$scratch/declared"
++' "$scratch/header.json"
++done > "$scratch/declarations"
++grep -vx "$windows_only" "$scratch/declarations" | sort -u > "$scratch/declared"
+ "$tools/llvm-nm" -D --defined-only "$library" | awk '{print $NF}' | sort -u > "$scratch/exported"
+ missing=$(comm -23 "$scratch/declared" "$scratch/exported")
+ echo "$(wc -l < "$scratch/declared" | tr -d ' ') declared"
+diff --git a/Devkit/android/host/Cargo.toml b/Devkit/android/host/Cargo.toml
+index 3d9f885..06688f1 100644
+--- a/Devkit/android/host/Cargo.toml
++++ b/Devkit/android/host/Cargo.toml
+@@ -26,6 +26,7 @@ image = { version = "0.25", default-features = false, features = ["ico", "png"]
+ libc = "0.2"
+ log = "0.4"
+ loom-bridge = { path = "../../../rust/bridge" }
++telegram-rust = { path = "../../../../../rust/app" }
+ loom-render = { path = "../../../rust/render" }
+ loom_media = { path = "../../media" }
+ lyon_path = "1.0.19"
+diff --git a/Devkit/android/host/src/lib.rs b/Devkit/android/host/src/lib.rs
+index e894c58..b1c9d2b 100644
+--- a/Devkit/android/host/src/lib.rs
++++ b/Devkit/android/host/src/lib.rs
+@@ -1,6 +1,8 @@
+ include!(concat!(env!("OUT_DIR"), "/shared/modules.rs"));
+ 
+ extern crate loom_bridge as _;
++// Retain the Telegram FFI exports in the shared host/bridge registry.
++extern crate telegram_rust as _;
+ 
+ mod headless;
+ mod main_queue;

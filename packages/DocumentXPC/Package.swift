@@ -115,3 +115,12 @@ if portableOnly {
     package.products = package.targets.filter { $0.type == .regular }.map { .library(name: $0.name, targets: [$0.name]) }
 }
 #endif
+
+#if os(macOS)
+// Android cross-builds run manifests on the host but use the portable icon decoder.
+if onAndroid {
+    package.dependencies += [.package(name: "Loom", path: "../Loom")]
+    package.targets.append(.target(name: "DocumentIcons", dependencies: ["DocumentRecords", "Svg", .product(name: "PlatformServices", package: "PlatformServices"), .product(name: "LoomWireBytes", package: "Loom"), .product(name: "TelegramRust", package: "TelegramRust")]))
+    package.products.append(.library(name: "DocumentIcons", targets: ["DocumentIcons"]))
+}
+#endif

@@ -1,0 +1,12 @@
+diff --git a/Devkit/media/Cargo.toml b/Devkit/media/Cargo.toml
+--- a/Devkit/media/Cargo.toml
++++ b/Devkit/media/Cargo.toml
+@@ -20,7 +20,7 @@
+ png = "0.18"
+ safer-ffi = { version = "0.1", default-features = false, features = ["std"] }
+ tempfile = "3"
+-tlottie = { git = "https://github.com/dkaraush/tlottie", rev = "92df98dc209bc39b1e567ec74a8c86a0af5239de" }
++tlottie = { git = "https://github.com/dkaraush/tlottie", rev = "92df98dc209bc39b1e567ec74a8c86a0af5239de", features = ["c-api"] }
+ zune-jpeg = "0.5"
+ 
+ [dev-dependencies]

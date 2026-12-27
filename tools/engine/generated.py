@@ -44,6 +44,17 @@ def version(program):
     return next(iter(re.findall(r"version ([^\s,)]+)", found)), None)
 
 
+def build_workers():
+    """Limit concurrent compiler processes on smaller runners, without changing inputs or flags."""
+    available = len(os.sched_getaffinity(0)) if hasattr(os, "sched_getaffinity") else os.cpu_count() or 1
+    configured = os.environ.get("ENGINE_BUILD_JOBS")
+    if configured is None:
+        return available
+    if not configured.isascii() or not configured.isdecimal() or int(configured) < 1:
+        sys.exit("ENGINE_BUILD_JOBS must be a positive integer")
+    return min(int(configured), available)
+
+
 def compiled_flatc(folder):
     compiler = shutil.which("clang++") or shutil.which("c++")
     if compiler is None:
@@ -51,7 +62,7 @@ def compiled_flatc(folder):
     root = next(folder.glob("flatbuffers-*"))
     sources = [path for path in root.glob("src/*.cpp") if path.name != "flathash.cpp"] + [*root.glob("grpc/src/compiler/*.cc"), root / "include/codegen/python.cc"]
     options = ["-std=c++17", "-O1", *(f"-I{root / name}" for name in ("include", "grpc", "."))]
-    with ThreadPoolExecutor(os.cpu_count()) as pool:
+    with ThreadPoolExecutor(build_workers()) as pool:
         codes = list(pool.map(lambda path: subprocess.run([compiler, *options, "-c", str(path), "-o", f"{path}.o"]).returncode, sources))
     program = folder / "program/flatc"
     program.parent.mkdir()
@@ -169,7 +180,7 @@ class SyncCore:
         self.bind("SyncCore")
         self.compile(self.package / "Bindings", "IndexSpec")
         self.bind("SyncIndex", "--spec-module", "IndexSpec", "--spec", "Bindings.indexSpec")
-        with ThreadPoolExecutor(os.cpu_count()) as pool:
+        with ThreadPoolExecutor(build_workers()) as pool:
             list(pool.map(self.standard, library))
         made = self.work / "gen"
         self.run(self.lean, "--run", self.package / "Tools/Shaker.lean", "--sysroot", self.sysroot, "--modules", ",".join([*(path.replace("/", ".") for path in core), "SyncCoreExport", "SyncIndexExport"]),
