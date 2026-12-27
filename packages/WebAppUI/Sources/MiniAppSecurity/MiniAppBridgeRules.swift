@@ -136,10 +136,10 @@ struct MiniAppWireReader {
     mutating func event() -> MiniAppAnswer.Event? { guard let name = str(), let data = str() else { return nil }; return (name, data) }
 }
 
-private let miniAppBoolClass: AnyClass = type(of: NSNumber(value: true))
-private let miniAppNumClass: AnyClass = type(of: NSNumber(value: 1))
+private let miniAppBoolClass = ObjectIdentifier(type(of: NSNumber(value: true)))
+private let miniAppNumClass = ObjectIdentifier(type(of: NSNumber(value: 1)))
 func miniAppIsBoolNumber(_ n: NSNumber) -> Bool {
-    if miniAppBoolClass !== miniAppNumClass { return type(of: n) === miniAppBoolClass }
+    if miniAppBoolClass != miniAppNumClass { return ObjectIdentifier(type(of: n)) == miniAppBoolClass }
     let d = n.doubleValue
     guard d == 0 || d == 1, let data = try? JSONSerialization.data(withJSONObject: [n]), data.count >= 2 else { return false }
     return data[1] == 0x74 || data[1] == 0x66
