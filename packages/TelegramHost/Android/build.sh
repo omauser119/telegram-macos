@@ -69,6 +69,25 @@ if [[ "${SKIP_SWIFT:-0}" != 1 ]]; then
         (cd "$loom" && cargo ndk -t arm64-v8a --platform 28 build --release --locked -p loomhost -j "$rust_jobs")
     fi
     [[ -s "$CLIENT_NATIVE_LIBRARY/libclient_native.a" && -s "$LOOM_ANDROID_HOST/libloomhost.so" ]] || { echo "Both real native libraries must exist before Swift linking" >&2; exit 2; }
+    # SwiftPM compiler plugins execute on the build machine, not Android.
+    # Loom's manifest looks for the native Telegram Rust bridge in rust/app/build.
+    # Keep the host Rust compilation separate from both ARM64 libraries.
+    if command -v rustup >/dev/null && ! rustup run "$RUSTUP_TOOLCHAIN" rustc --version >/dev/null 2>&1; then
+        rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal --no-self-update
+    fi
+    host_rust_target="$(rustc -vV | sed -n 's/^host: //p')"
+    [[ -n "$host_rust_target" ]] || { echo "Can't determine the Rust host target" >&2; exit 2; }
+    (
+        unset CARGO_BUILD_TARGET
+        export CARGO_TARGET_DIR="$scratch/host-rust"
+        cargo fetch --manifest-path "$root/rust/app/Cargo.toml" --locked --target "$host_rust_target"
+        CARGO_BUILD_JOBS="$rust_jobs" bash "$root/rust/app/build.sh"
+    )
+    case "$(uname -s)" in
+        Linux) host_bridge="$root/rust/app/build/libloom_bridge.a" ;;
+        Darwin) host_bridge="$root/rust/app/build/libloom_bridge.dylib" ;;
+    esac
+    [[ -s "$host_bridge" ]] || { echo "Missing host Rust bridge $host_bridge" >&2; exit 2; }
     "${build[@]}" --jobs "$jobs"
 fi
 if [[ -z "$products" ]]; then products="$("${build[@]}" --show-bin-path)"; fi

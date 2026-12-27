@@ -83,7 +83,11 @@ let package = Package(
             linkerSettings: [
                 windowsStack,
                 .unsafeFlags(["-Xlinker", "-rpath", "-Xlinker", "@executable_path/Frameworks"], .when(platforms: [.macOS])),
-            ]),
+            ] + (Context.environment["LOOM_ANDROID_HOST"] == nil ? [] : [
+                // SwiftPM executes this compiler on the build host during Android cross-builds.
+                .unsafeFlags(["-L", Context.packageDirectory + "/../../rust/app/build"]),
+                .linkedLibrary("loom_bridge"),
+            ])),
         .plugin(
             name: "LoomScreensPlugin",
             capability: .buildTool(),
