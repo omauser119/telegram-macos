@@ -17,6 +17,10 @@ export TELEGRAM_ENGINE="${TELEGRAM_ENGINE:-$src/packages/TelegramHost}" LOOM_AND
 mkdir -p "$native" "$out/pkg/Sources" "$art/dex" "$art/classes" "$art/assets/fixtures"
 if [[ -z ${PREBUILT_CLEAN_MEDIA:-} ]]; then bash "$a/build-media-native.sh" "$base" "android-$feature-helper"
 else cp "${PREBUILT_CLEAN_MEDIA:?}" "$native/libtelegram_rust.so"; fi
+# Confirm the exact native file exists and is an ARM64 dynamic library before Swift linking.
+ls -l "$native/libtelegram_rust.so"
+"$llvm/llvm-readelf" -h "$native/libtelegram_rust.so"
+"$llvm/aarch64-linux-android28-clang" -shared -x c /dev/null -L"$native" -Wl,--no-as-needed -ltelegram_rust -o "$out/link-check.so"
 "$llvm/aarch64-linux-android28-clang" -std=c11 -Oz -shared -fPIC -fvisibility=hidden \
   -Wl,-soname,libMediaContext.so,-z,max-page-size=16384,--no-undefined "$a/media-context.c" -o "$native/libMediaContext.so"
 ln -sfn "$host/Sources/CAndroidProcess" "$out/pkg/Sources/CAndroidProcess"
@@ -29,7 +33,7 @@ dest,src,native=map(Path,sys.argv[1:4]);pkg,client,feature=sys.argv[4:]
 deps={'PlatformIsolation':'IsolatedProcess',pkg:client,'PlatformServices':'PlatformServices'}
 (dest/'Package.swift').write_text('// swift-tools-version:5.9\nimport PackageDescription\nlet package = Package(name:"AndroidMediaProbe",products:[.library(name:"LoomMediaProbe",type:.dynamic,targets:["LoomMediaProbe"])],dependencies:['+','.join(f'.package(name:"{n}",path:"{src}/packages/{n}")' for n in deps)+'],targets:[.target(name:"CAndroidProcess"),.target(name:"LoomMediaProbe",dependencies:["CAndroidProcess",'+','.join(f'.product(name:"{p}",package:"{n}")' for n,p in deps.items())+'],swiftSettings:[.define("CHECK_'+feature.upper()+'")],linkerSettings:[.unsafeFlags(["-L'+str(native)+'"]),.linkedLibrary("MediaContext"),.linkedLibrary("telegram_rust")])])\n')
 PY
-args=(swift build --package-path "$out/pkg" --scratch-path "${PROBE_SCRATCH:-$build}" --swift-sdk swift-6.4.4-RELEASE_android --triple aarch64-unknown-linux-android28 --toolset "$a/toolset.json" -c release --disable-index-store -Xswiftc -gnone -Xcc -g0)
+args=(swift build --build-system native -Xlinker "-L$native" --package-path "$out/pkg" --scratch-path "${PROBE_SCRATCH:-$build}" --swift-sdk swift-6.4.4-RELEASE_android --triple aarch64-unknown-linux-android28 --toolset "$a/toolset.json" -c release --disable-index-store -Xswiftc -gnone -Xcc -g0)
 if [[ -n ${LOCAL_SWIFT_SDKS:-} ]]; then args+=(--swift-sdks-path "$LOCAL_SWIFT_SDKS"); fi
 "${args[@]}" --product "$svc" -j "${JOBS:-3}"
 "${args[@]}" --product LoomMediaProbe -j "${JOBS:-3}"

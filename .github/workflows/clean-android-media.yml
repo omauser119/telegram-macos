@@ -5,6 +5,7 @@ on:
   workflow_dispatch: {}
 permissions:
   contents: read
+  actions: read
 jobs:
   isolated-android:
     strategy:
@@ -60,9 +61,14 @@ jobs:
           image='system-images;android-30;google_apis;x86_64'
           sdkmanager --install platform-tools emulator "$image"
           avdmanager create avd -n clean-media -k "$image" --device pixel --force <<< no
-          emulator -avd clean-media -accel on -no-window -no-snapshot -no-boot-anim -no-audio -gpu off -cores 2 -memory 3072 > "$RUNNER_TEMP/emulator.log" 2>&1 &
-          pid=$!; trap 'adb emu kill >/dev/null 2>&1 || true; kill "$pid" 2>/dev/null || true' EXIT
-          timeout 360 bash -c 'adb wait-for-device; until [[ "$(adb shell getprop sys.boot_completed | tr -d "\r")" == 1 ]]; do sleep 2; done'
+          emulator -avd clean-media -accel on -no-window -no-snapshot -no-boot-anim -no-audio -gpu swiftshader_indirect -cores 2 -memory 3072 > "$RUNNER_TEMP/emulator.log" 2>&1 &
+          pid=$!; trap 'rc=$?; if ((rc)); then tail -100 "$RUNNER_TEMP/emulator.log"; adb devices -l; fi; adb emu kill >/dev/null 2>&1 || true; kill "$pid" 2>/dev/null || true' EXIT
+          for attempt in $(seq 1 300); do
+            kill -0 "$pid" || exit 1
+            [[ "$(timeout 6 adb shell getprop sys.boot_completed 2>/dev/null | tr -d "\r" || true)" == 1 ]] && break
+            sleep 2
+          done
+          [[ "$(adb shell getprop sys.boot_completed | tr -d "\r")" == 1 ]]
           f="${{ matrix.feature }}"; o="$RUNNER_TEMP/result"
           bash driver/qa/clean-media/run.sh "$o/$f-probe.apk" "$o/device.log"
           mkdir -p reports; cp "$o/native.sha256" "$o/device.log" reports/; sha256sum "driver/qa/clean-media/patches/$f.patch" > reports/patch.sha256
@@ -72,3 +78,47 @@ jobs:
           path: reports/
           if-no-files-found: error
           retention-days: 7
+
+  android-media-device:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with: { persist-credentials: false, ref: d489efea73e4d997df8eecf27a6d0455baca16bd, path: production }
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with: { name: android-media-device-input, path: out/media-check, run-id: 52128630075, github-token: '${{ github.token }}' }
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with: { name: android-client-candidate, path: out/client, run-id: 52128630075, github-token: '${{ github.token }}' }
+      - name: Test exact ARM64 service libraries under Android Binder
+        shell: bash
+        run: |
+          set -euo pipefail
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+          test -r /dev/kvm && test -w /dev/kvm
+          cmd=$(find "$ANDROID_HOME/cmdline-tools" -name sdkmanager -type f | sort -V | tail -n1)
+          test -x "$cmd"
+          export PATH="$(dirname "$cmd"):$ANDROID_HOME/platform-tools:$ANDROID_HOME/emulator:$PATH"
+          image='system-images;android-30;google_apis;x86_64'
+          sdkmanager --install "platform-tools" "emulator" "$image"
+          avdmanager create avd -n loom-media -k "$image" --device 'pixel' --force <<< no
+          emulator -avd loom-media -accel on -no-window -no-snapshot -no-boot-anim -no-audio -gpu swiftshader_indirect -cores 2 -memory 3072 > "$RUNNER_TEMP/emulator.log" 2>&1 &
+          emulator_pid=$!
+          trap 'rc=$?; if ((rc)); then tail -100 "$RUNNER_TEMP/emulator.log"; adb devices -l; fi; adb emu kill >/dev/null 2>&1 || true; kill "$emulator_pid" 2>/dev/null || true' EXIT
+          for attempt in $(seq 1 300); do
+            kill -0 "$emulator_pid" || exit 1
+            [[ "$(timeout 6 adb shell getprop sys.boot_completed 2>/dev/null | tr -d "\r" || true)" == 1 ]] && break
+            sleep 2
+          done
+          [[ "$(adb shell getprop sys.boot_completed | tr -d "\r")" == 1 ]]
+          (cd out/client && sed 's|  out/|  |' TelegramAndroid.apk.sha256 | sha256sum --check)
+          bash production/packages/TelegramHost/Android/Smoke/run-device.sh out/media-check/MediaSmoke.apk out/client/TelegramAndroid.apk
+      - name: Publish device-checked APK
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: Telegram-Loom-Android-arm64-d489efea73e4d997df8eecf27a6d0455baca16bd
+          path: out/client
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 14
