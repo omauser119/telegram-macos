@@ -2,6 +2,8 @@ import Foundation
 import TelegramRust
 #if os(Windows)
 import WinSDK
+#elseif os(Android)
+import Android
 #endif
 
 package enum ExportFiles {}
@@ -226,7 +228,11 @@ extension ExportFiles {
         while !pending.isEmpty {
             var written = 0
             while true {
+                #if os(Android)
+                let result = Android.write(handle.fileDescriptor, pending, pending.count)
+                #else
                 let result = Foundation.write(handle.fileDescriptor, pending, pending.count)
+                #endif
                 if result >= 0 {
                     written = result
                     break

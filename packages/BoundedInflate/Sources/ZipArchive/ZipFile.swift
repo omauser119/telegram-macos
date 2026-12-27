@@ -1,4 +1,7 @@
 import Foundation
+#if os(Android)
+import Android
+#endif
 
 struct ZipFile {
     #if os(Windows)
@@ -46,7 +49,11 @@ struct ZipFile {
 
     func read(_ buffer: inout [UInt8]) throws -> Int {
         while true {
+            #if os(Android)
+            let count = Android.read(descriptor, &buffer, buffer.count)
+            #else
             let count = Foundation.read(descriptor, &buffer, buffer.count)
+            #endif
             if count >= 0 { return count }
             guard errno == EINTR else { throw ZipError.zipFail }
         }
@@ -54,7 +61,11 @@ struct ZipFile {
 
     @discardableResult
     func close() -> Bool {
+        #if os(Android)
+        Android.close(descriptor) == 0
+        #else
         Foundation.close(descriptor) == 0
+        #endif
     }
     #endif
 }
