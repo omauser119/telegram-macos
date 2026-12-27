@@ -8,7 +8,7 @@ if [[ ! -e $loom/.git ]]; then
   git -C "$root" -c url.https://github.com/.insteadOf=git@github.com: submodule update --init --depth 1 -- packages/Loom
 fi
 [[ $(git -C "$loom" rev-parse HEAD) == "$expected" ]] || { echo "Loom checkout is not at the enclosing repository's pin" >&2; exit 1; }
-for name in loom-android-host loom-android-system-bars loom-android-ime-insets loom-android-ime-caret; do
+for name in loom-android-host loom-android-system-bars loom-android-ime-insets loom-android-ime-caret loom-android-fixture-exports; do
   patch=$root/tools/android/$name.diff
   if git -C "$loom" apply --reverse --check "$patch" >/dev/null 2>&1; then continue; fi
   git -C "$loom" apply --check "$patch"
