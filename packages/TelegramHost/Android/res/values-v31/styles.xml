@@ -1,0 +1,5 @@
+<resources>
+    <style name="Telegram" parent="TelegramBase">
+        <item name="android:windowSplashScreenBackground">@color/telegram_host_background</item>
+    </style>
+</resources>

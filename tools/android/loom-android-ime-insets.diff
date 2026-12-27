@@ -1,0 +1,168 @@
+diff --git a/Devkit/android/java/org/telegram/loom/android/KeyboardInsets.java b/Devkit/android/java/org/telegram/loom/android/KeyboardInsets.java
+new file mode 100644
+index 0000000..b885652
+--- /dev/null
++++ b/Devkit/android/java/org/telegram/loom/android/KeyboardInsets.java
+@@ -0,0 +1,51 @@
++package org.telegram.loom.android;
++
++// WindowInsets are dispatched at their final position before an IME animation
++// starts. Keep the displayed position until the first interpolated frame arrives.
++final class KeyboardInsets {
++    private Object animation;
++    private boolean started;
++    private int current;
++    private int target;
++
++    void prepare(Object next) {
++        animation = next;
++        started = false;
++        target = current;
++    }
++
++    void start(Object next) {
++        if (animation == next) started = true;
++    }
++
++    boolean isCurrent(Object next) {
++        return animation != null && animation == next;
++    }
++
++    int apply(int bottom) {
++        target = bottom;
++        if (animation == null) current = bottom;
++        return current;
++    }
++
++    int progress(int bottom) {
++        current = bottom;
++        return current;
++    }
++
++    boolean finish(Object next) {
++        if (!isCurrent(next)) return false;
++        animation = null;
++        current = target;
++        return true;
++    }
++
++    // API 30 may cancel between onPrepare and onStart without calling onEnd.
++    boolean finishIfUnstarted(Object next) {
++        return !started && finish(next);
++    }
++
++    int bottom() {
++        return current;
++    }
++}
+diff --git a/Devkit/android/java/org/telegram/loom/android/LoomHostActivity.java b/Devkit/android/java/org/telegram/loom/android/LoomHostActivity.java
+index ffd4240..598f3cb 100644
+--- a/Devkit/android/java/org/telegram/loom/android/LoomHostActivity.java
++++ b/Devkit/android/java/org/telegram/loom/android/LoomHostActivity.java
+@@ -18,15 +18,18 @@ import android.view.View;
+ import android.view.ViewGroup;
+ import android.view.Window;
+ import android.view.WindowInsets;
++import android.view.WindowInsetsAnimation;
+ import android.view.WindowInsetsController;
+ import android.view.inputmethod.InputMethodManager;
+ import android.widget.FrameLayout;
++import java.util.List;
+ 
+ public class LoomHostActivity extends LoomActivity {
+     private static final int LIGHT_BACKGROUND = 0xFFFFFFFF;
+     private static final int DARK_BACKGROUND = 0xFF1C1C1E;
+ 
+     private FrameLayout frame;
++    private final KeyboardInsets keyboardInsets = new KeyboardInsets();
+     private ClipboardManager clipboard;
+     private volatile boolean attached = false;
+     private volatile int[] state = new int[6];
+@@ -54,9 +57,12 @@ public class LoomHostActivity extends LoomActivity {
+         surface.getHolder().addCallback(this);
+         frame.addView(surface, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+         frame.setOnApplyWindowInsetsListener((view, insets) -> {
+-            place(insets);
++            place(insets, false);
+             return insets;
+         });
++        if (Build.VERSION.SDK_INT >= 30) {
++            followKeyboardAnimation();
++        }
+         addContentView(frame, new ViewGroup.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+         showAppearance();
+     }
+@@ -75,7 +81,51 @@ public class LoomHostActivity extends LoomActivity {
+         }
+     }
+ 
+-    private void place(WindowInsets insets) {
++    private void followKeyboardAnimation() {
++        frame.setWindowInsetsAnimationCallback(new WindowInsetsAnimation.Callback(
++                WindowInsetsAnimation.Callback.DISPATCH_MODE_CONTINUE_ON_SUBTREE) {
++            @Override
++            public void onPrepare(WindowInsetsAnimation animation) {
++                if ((animation.getTypeMask() & WindowInsets.Type.ime()) == 0) return;
++                keyboardInsets.prepare(animation);
++                // On Android 11 a cancelled-before-start animation has no onEnd.
++                // Do not leave the composer pinned to a stale inset indefinitely.
++                frame.postDelayed(() -> {
++                    if (keyboardInsets.finishIfUnstarted(animation)) publishKeyboardBottom();
++                }, 100);
++            }
++
++            @Override
++            public WindowInsetsAnimation.Bounds onStart(WindowInsetsAnimation animation,
++                                                        WindowInsetsAnimation.Bounds bounds) {
++                keyboardInsets.start(animation);
++                return bounds;
++            }
++
++            @Override
++            public WindowInsets onProgress(WindowInsets insets, List<WindowInsetsAnimation> running) {
++                for (WindowInsetsAnimation animation : running) {
++                    if (keyboardInsets.isCurrent(animation)) {
++                        place(insets, true);
++                        break;
++                    }
++                }
++                return insets;
++            }
++
++            @Override
++            public void onEnd(WindowInsetsAnimation animation) {
++                if (keyboardInsets.finish(animation)) publishKeyboardBottom();
++            }
++        });
++    }
++
++    private void publishKeyboardBottom() {
++        int[] last = state;
++        publish(last[0], last[1], last[2], keyboardInsets.bottom(), last[4]);
++    }
++
++    private void place(WindowInsets insets, boolean animated) {
+         int left;
+         int top;
+         int right;
+@@ -93,7 +143,7 @@ public class LoomHostActivity extends LoomActivity {
+             bottom = insets.getSystemWindowInsetBottom();
+         }
+         frame.setPadding(left, top, right, 0);
+-        publish(left, top, right, bottom, state[4]);
++        publish(left, top, right, animated ? keyboardInsets.progress(bottom) : keyboardInsets.apply(bottom), state[4]);
+     }
+ 
+     @SuppressWarnings("deprecation")
+diff --git a/Devkit/android/platform/src/window.rs b/Devkit/android/platform/src/window.rs
+index b3790d8..9809c20 100644
+--- a/Devkit/android/platform/src/window.rs
++++ b/Devkit/android/platform/src/window.rs
+@@ -142,6 +142,7 @@ impl WindowInner {
+         }
+         if let Some(insets) = moved {
+             self.callbacks.insets_changed.with(|callback| callback(insets));
++            self.require_redraw();
+         }
+         if is_recolored {
+             self.callbacks.appearance_changed.with(|callback| callback());

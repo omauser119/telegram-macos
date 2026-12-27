@@ -1,0 +1,115 @@
+diff --git a/Devkit/android/platform/src/text_input.rs b/Devkit/android/platform/src/text_input.rs
+index df0362ca..5a7121ec 100644
+--- a/Devkit/android/platform/src/text_input.rs
++++ b/Devkit/android/platform/src/text_input.rs
+@@ -73,6 +73,26 @@ fn delete(handler: &mut PlatformInputHandler, before: usize, after: usize, code_
+     }
+ }
+ 
++fn commit(handler: &mut PlatformInputHandler, range: Option<Range<usize>>, text: &str, cursor: i32) {
++    // At position 1 the editor already puts the caret at the actual inserted end.
++    if cursor == 1 {
++        handler.replace_text_in_range(range, text);
++        return;
++    }
++    let start = range.as_ref().map(|r| r.start)
++        .or_else(|| handler.marked_text_range().map(|r| r.start))
++        .or_else(|| handler.selected_text_range(true).map(|s| s.range.start));
++    handler.replace_text_in_range(range, text);
++    if let (Some(start), Some(current)) = (start, handler.selected_text_range(true)) {
++        // Read the actual end after filtering/truncation. Never request the text of a secure field.
++        let end = current.range.end;
++        let caret = ime::caret::after_edit(start, end, cursor, handler.text_length_utf16().unwrap_or(i32::MAX as usize));
++        if current.range != (caret..caret) {
++            handler.set_selected_text_range(caret..caret);
++        }
++    }
++}
++
+ fn compose(handler: &mut PlatformInputHandler, text: &str, cursor: i32) {
+     if text.is_empty() {
+         if let Some(marked) = handler.marked_text_range() {
+@@ -159,7 +179,7 @@ impl TextInput {
+         }
+         match command {
+             ImeCommand::Compose { text, cursor, .. } => compose(handler, &text, cursor),
+-            ImeCommand::Commit { text, .. } => handler.replace_text_in_range(None, &text),
++            ImeCommand::Commit { text, cursor, .. } => commit(handler, None, &text, cursor),
+             ImeCommand::ComposeRegion { start, end, .. } => compose_region(handler, start, end),
+             ImeCommand::FinishCompose { .. } => {
+                 if handler.marked_text_range().is_some() {
+@@ -170,9 +190,9 @@ impl TextInput {
+                 let [start, end] = [start.min(end), start.max(end)].map(|at| at.max(0) as usize);
+                 handler.set_selected_text_range(start..end);
+             }
+-            ImeCommand::Replace { start, end, text, .. } => {
++            ImeCommand::Replace { start, end, text, cursor, .. } => {
+                 let [start, end] = [start.min(end), start.max(end)].map(|at| at.max(0) as usize);
+-                handler.replace_text_in_range(Some(start..end), &text);
++                commit(handler, Some(start..end), &text, cursor);
+             }
+             ImeCommand::Delete { before, after, code_points, .. } => delete(handler, before.max(0) as usize, after.max(0) as usize, code_points),
+             ImeCommand::Batch { .. } | ImeCommand::Action { .. } | ImeCommand::Dismiss { .. } => {}
+diff --git a/Devkit/android/src/caret.rs b/Devkit/android/src/caret.rs
+new file mode 100644
+index 00000000..e9136200
+--- /dev/null
++++ b/Devkit/android/src/caret.rs
+@@ -0,0 +1,30 @@
++// Android InputConnection positions are UTF-16 offsets from the inserted end
++// (1 is just after the text) or from its start (0 is just before it).
++pub(crate) fn after_edit(start: usize, end: usize, position: i32, text_len: usize) -> usize {
++    if position > 0 {
++        end.saturating_add((position - 1) as usize).min(text_len)
++    } else {
++        start.saturating_sub(position.unsigned_abs() as usize).min(text_len)
++    }
++}
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++
++    #[test]
++    fn pasted_pair_or_autocorrection_can_keep_the_cursor_before_the_insert() {
++        // ab|cd -> ab()cd. 1 is after ')', 0 is before '(', -1 is before 'b'.
++        for (cursor, expected) in [(1, 4), (0, 2), (-1, 1), (2, 5)] {
++            assert_eq!(after_edit(2, 4, cursor, 6), expected);
++        }
++    }
++
++    #[test]
++    fn non_bmp_replacement_uses_utf16_and_extremes_are_clamped() {
++        // 🐻a<b>z -> 🐻a🌙z, where 🐻 and 🌙 occupy two UTF-16 units each.
++        for (cursor, expected) in [(0, 3), (1, 5), (2, 6), (i32::MIN, 0), (i32::MAX, 6)] {
++            assert_eq!(after_edit(3, 5, cursor, 6), expected);
++        }
++    }
++}
+diff --git a/Devkit/android/src/ime.rs b/Devkit/android/src/ime.rs
+index 03407c7e..01ac7c41 100644
+--- a/Devkit/android/src/ime.rs
++++ b/Devkit/android/src/ime.rs
+@@ -14,6 +14,9 @@ use std::{
+     time::Instant,
+ };
+ 
++#[path = "caret.rs"]
++pub(crate) mod caret;
++
+ thread_local! {
+     static DISPATCH_TEXT: RefCell<Vec<u8>> = const { RefCell::new(Vec::new()) };
+ }
+@@ -341,11 +344,7 @@ fn replace_range_shadow(shared: &mut ImeShared, start_u16: usize, end_u16: usize
+     }
+     let total_u16 = utf16_len(&shared.text);
+     let end_actual_u16 = start_aligned_u16 + insert_u16;
+-    let desired = if cursor > 0 {
+-        end_actual_u16.saturating_add((cursor - 1) as usize).min(total_u16)
+-    } else {
+-        start_aligned_u16.saturating_sub((-cursor) as usize)
+-    };
++    let desired = caret::after_edit(start_aligned_u16, end_actual_u16, cursor, total_u16);
+     let (_, pos_u16) = snap_cluster_byte(&shared.text, desired, cursor > 1);
+     shared.sel_start = pos_u16;
+     shared.sel_end = pos_u16;

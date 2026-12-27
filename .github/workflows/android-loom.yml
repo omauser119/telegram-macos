@@ -1,0 +1,160 @@
+name: Android · Telegram Loom
+on:
+  push:
+    branches: [loom-android, 'loom-android-build-*'] # Build a complete, pinned integration snapshot only.
+  workflow_dispatch:
+    inputs:
+      use_larger_runner:
+        description: Use the separately configured paid hosted runner instead of standard Ubuntu
+        required: true
+        type: boolean
+        default: false
+permissions:
+  contents: read
+concurrency:
+  group: android-loom-${{ github.ref }}
+  cancel-in-progress: true
+env:
+  ANDROID_API_LEVEL: '28'
+  RUSTUP_TOOLCHAIN: '1.100.0'
+  CARGO_INCREMENTAL: '0'
+  LOOM_PORTABLE: '1'
+  PYTHONDONTWRITEBYTECODE: '1'
+jobs:
+  # These are independent GitHub build jobs, not extra AI agents.
+  renderer:
+    runs-on: ${{ (github.event_name == 'workflow_dispatch' && inputs.use_larger_runner && vars.LOOM_LARGER_RUNNER) || 'ubuntu-24.04' }}
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with: { persist-credentials: false }
+      - name: Prepare exact Loom renderer
+        id: source
+        run: |
+          tools/android/ci-disk.sh
+          tools/android/prepare-host.sh
+          bash tools/android/prepare-fonts.sh
+          echo "pin=$(git rev-parse HEAD:packages/Loom)" >> "$GITHUB_OUTPUT"
+          python3 tools/android/build-budget.py report
+      - name: Reuse complete checked renderer
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830
+        id: cache
+        with:
+          path: out/renderer
+          key: loom-renderer-${{ runner.os }}-${{ runner.arch }}-api28-ndk28c-rust1.100-${{ steps.source.outputs.pin }}-${{ hashFiles('tools/android/*.diff','tools/android/patches/**','tools/android/prepare-fonts.sh', 'tools/android/ci-tools.sh', '.github/workflows/android-loom.yml') }}
+      - if: steps.cache.outputs.cache-hit != 'true'
+        name: Install NDK and Rust target
+        run: tools/android/ci-tools.sh ndk rust
+      - if: steps.cache.outputs.cache-hit != 'true'
+        name: Build and check the real Android JNI/WGPU host
+        run: |
+          rustc --edition=2024 --test packages/Loom/Devkit/android/test/compositing/tests/pacing.rs -o "$RUNNER_TEMP/pacing-test"
+          "$RUNNER_TEMP/pacing-test"
+          rustc --edition=2024 --test packages/Loom/Devkit/android/src/caret.rs -o "$RUNNER_TEMP/caret-test"
+          "$RUNNER_TEMP/caret-test"
+          rustc --edition=2024 --test packages/Loom/Devkit/android/platform/src/font_files.rs -o "$RUNNER_TEMP/font-files-test"
+          "$RUNNER_TEMP/font-files-test"
+          cd packages/Loom/Devkit/android
+          cargo ndk -t arm64-v8a --platform 28 build --release --locked -p loomhost -j "$(python3 "$GITHUB_WORKSPACE/tools/android/build-budget.py" rust)"
+          so=target/aarch64-linux-android/release/libloomhost.so
+          ./check-exports.sh "$so"
+          mkdir -p "$GITHUB_WORKSPACE/out/renderer"
+          cp "$so" "$GITHUB_WORKSPACE/out/renderer/"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with: { name: android-renderer, path: out/renderer/libloomhost.so, if-no-files-found: error, retention-days: 3 }
+  engine:
+    runs-on: ${{ (github.event_name == 'workflow_dispatch' && inputs.use_larger_runner && vars.LOOM_LARGER_RUNNER) || 'ubuntu-24.04' }}
+    timeout-minutes: 150
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with: { persist-credentials: false }
+      - name: Pin engine input in cache identity
+        id: source
+        run: echo "pin=$(git rev-parse HEAD:submodules/telegram-ios)" >> "$GITHUB_OUTPUT"
+      - name: Reuse staged engine and built ARM64 MTProto library
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830
+        id: cache
+        with:
+          path: out/engine.tar.zst
+          key: loom-engine-${{ runner.os }}-${{ runner.arch }}-r1.100-ndk28c-swift644-${{ steps.source.outputs.pin }}-${{ hashFiles('tools/engine/**','tools/android/engine*','tools/android/ci-tools.sh','.github/workflows/android-loom.yml') }}
+      - if: steps.cache.outputs.cache-hit != 'true'
+        name: Prepare exact sources and compiler
+        run: |
+          tools/android/ci-disk.sh
+          python3 tools/android/build-budget.py report
+          tools/android/ci-tools.sh host ndk rust
+      - if: steps.cache.outputs.cache-hit != 'true'
+        name: Stage Lean/Swift and compile MTProto
+        run: |
+          export ENGINE="$PWD/.build/android-engine"
+          BUILD_JOBS="$(python3 tools/android/build-budget.py swift)" tools/android/engine-prepare.sh
+          (cd "$ENGINE/native" && cargo ndk -t arm64-v8a --platform 28 build --release --lib --locked -j "$(python3 "$GITHUB_WORKSPACE/tools/android/build-budget.py" rust)")
+          rustlib=native/target/aarch64-linux-android/release/libclient_native.a
+          test -s "$ENGINE/$rustlib"; mkdir -p out
+          # No compiler objects, private credentials, account data, or 2.6 GB Lean toolchain.
+          tar -C "$ENGINE" --exclude='native/target' --exclude='.git' -cf "$RUNNER_TEMP/engine.tar" Package.swift .cargo Sources engine native Tests
+          tar -C "$ENGINE" -rf "$RUNNER_TEMP/engine.tar" "$rustlib"
+          zstd -q -T2 -3 --rm "$RUNNER_TEMP/engine.tar" -o out/engine.tar.zst
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with: { name: android-engine, path: out/engine.tar.zst, if-no-files-found: error, compression-level: 0, retention-days: 3 }
+  app:
+    needs: [engine, renderer]
+    runs-on: ${{ (github.event_name == 'workflow_dispatch' && inputs.use_larger_runner && vars.LOOM_LARGER_RUNNER) || 'ubuntu-24.04' }}
+    timeout-minutes: 300
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with: { persist-credentials: false }
+      - name: Prepare fork and fetch public sources required by SwiftPM
+        run: |
+          tools/android/ci-disk.sh
+          python3 tools/android/build-budget.py report
+          tools/android/prepare-host.sh
+          bash tools/android/prepare-fonts.sh
+          git -c url.https://github.com/.insteadOf=git@github.com: submodule update --init --depth 1 -- third-party/widget-sandbox
+          tools/android/engine-prepare.sh --fetch-only
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with: { name: android-renderer, path: out/renderer }
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with: { name: android-engine, path: out/input }
+      - uses: actions/setup-java@cf277c60eb25467037889841efdb72551f06f6c3
+        with: { distribution: temurin, java-version: '21' }
+      - name: Prepare Linux Swift and Android SDK
+        run: |
+          tools/android/ci-tools.sh host android-sdk ndk
+          python3 -c 'from PIL import Image' || python3 -m pip install --user Pillow
+          mkdir -p .build/android-engine
+          tar --zstd -xf out/input/engine.tar.zst -C .build/android-engine
+          rm out/input/engine.tar.zst
+      - name: Verify launcher, day/night startup, real DEX and native ABI gates
+        run: |
+          python3 -B packages/TelegramHost/Android/test_host.py -v
+          mkdir -p "$RUNNER_TEMP/keyboard-insets-test"
+          javac --release 11 -d "$RUNNER_TEMP/keyboard-insets-test" packages/Loom/Devkit/android/java/org/telegram/loom/android/KeyboardInsets.java packages/TelegramHost/Android/KeyboardInsetsTest.java
+          java -cp "$RUNNER_TEMP/keyboard-insets-test" org.telegram.loom.android.KeyboardInsetsTest
+      - name: Pin Loom in Swift cache identity
+        id: app-source
+        run: echo "pin=$(git rev-parse HEAD:packages/Loom)" >> "$GITHUB_OUTPUT"
+      - name: Incremental Swift intermediates
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830
+        with:
+          path: .build/android-host/swift
+          key: swift-arm64-api28-644-${{ steps.app-source.outputs.pin }}-${{ hashFiles('tools/android/loom-android-host.diff','tools/android/engine-inputs.lock','packages/TelegramHost/Android/toolset.json') }}-${{ github.sha }}
+          restore-keys: |
+            swift-arm64-api28-644-${{ steps.app-source.outputs.pin }}-${{ hashFiles('tools/android/loom-android-host.diff','tools/android/engine-inputs.lock','packages/TelegramHost/Android/toolset.json') }}-
+      - name: Cross-compile, link, strip, package and verify
+        run: |
+          export ENGINE="$PWD/.build/android-engine" SCRATCH="$PWD/.build/android-host" LOOM_ANDROID_HOST="$PWD/out/renderer"
+          unset TELEGRAM_API_ID TELEGRAM_API_HASH
+          PREBUILT_NATIVE=1 COMPACT_BUILD=1 packages/TelegramHost/Android/build.sh
+          cp "$SCRATCH/TelegramAndroid.apk" "$SCRATCH/size-report.json" out/
+          sha256sum out/TelegramAndroid.apk | tee out/TelegramAndroid.apk.sha256
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: Telegram-Loom-Android-arm64-${{ github.sha }}
+          path: |
+            out/TelegramAndroid.apk
+            out/TelegramAndroid.apk.sha256
+            out/size-report.json
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 14

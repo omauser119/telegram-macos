@@ -1,5 +1,6 @@
 import argparse
 import hashlib
+import json
 import os
 import plistlib
 import re
@@ -7,6 +8,7 @@ import shutil
 import subprocess
 import sys
 import tarfile
+import tempfile
 from pathlib import Path
 
 PACKAGE = Path(__file__).resolve().parents[1]
@@ -31,7 +33,7 @@ def gather(products, output, configuration):
     output.mkdir(parents=True)
     bundles = [*products.glob("*.bundle"), *products.glob("*.resources")]
     if not bundles:
-        print(f"warning: {products} has no resource bundles, so the app has no screens", file=sys.stderr)
+        sys.exit(f"{products} has no resource bundles: refusing to ship an empty Telegram UI")
     for bundle in bundles:
         copy(bundle, output / bundle.name)
     for resource in build.resources():
@@ -64,6 +66,62 @@ def archive(folder, output):
         output.with_suffix(".sha256").write_text(hashlib.file_digest(file, "sha256").hexdigest())
 
 
+def elf_layout(readelf, path):
+    data, = json.loads(subprocess.check_output([
+        readelf, "--elf-output-style=JSON", "--sections", "--program-headers", path]))
+    headers = [p["ProgramHeader"] for p in data["ProgramHeaders"]]
+    sections = [s["Section"] for s in data["Sections"]]
+    return headers, [s for s in sections if s["Name"]["Name"] == ".swift_ast"]
+
+
+def load_digests(path, loads):
+    # ELF64 e_shoff / e_shnum / e_shstrndx describe the file's section table,
+    # not its memory image. Only these fields may change inside a PT_LOAD.
+    result = []
+    with path.open("rb") as image:
+        if image.read(6) != b"\x7fELF\x02\x01":
+            raise ValueError(f"{path}: expected little-endian ELF64")
+        for start, end in loads:
+            image.seek(start)
+            digest = hashlib.sha256()
+            offset = start
+            while offset < end:
+                block = bytearray(image.read(min(1 << 20, end - offset)))
+                if not block:
+                    raise ValueError(f"{path}: truncated PT_LOAD")
+                for a, b in ((40, 48), (60, 64)):
+                    lo, hi = max(a, offset), min(b, offset + len(block))
+                    if lo < hi:
+                        block[lo - offset:hi - offset] = bytes(hi - lo)
+                digest.update(block)
+                offset += len(block)
+            result.append(digest.digest())
+    return result
+
+
+def trim_swift_ast(readelf, path):
+    headers, ast = elf_layout(readelf, path)
+    if not ast:
+        return
+    loads = [(p["Offset"], p["Offset"] + p["FileSize"])
+             for p in headers if p["Type"]["Name"] == "PT_LOAD"]
+    if not loads:
+        raise ValueError(f"{path}: no loadable segments")
+    for s in ast:
+        start, end = s["Offset"], s["Offset"] + s["Size"]
+        if s["Flags"]["Value"] & 2 or any(start < hi and lo < end for lo, hi in loads):
+            print(f"Keeping mapped .swift_ast in {path.name}", file=sys.stderr)
+            return
+    with tempfile.TemporaryDirectory(dir=path.parent) as tmp:
+        compact = Path(tmp) / path.name
+        subprocess.run([readelf.with_name("llvm-objcopy"), "--remove-section=.swift_ast",
+                        path, compact], check=True)
+        new_headers, new_ast = elf_layout(readelf, compact)
+        if new_ast or headers != new_headers or load_digests(path, loads) != load_digests(compact, loads):
+            raise ValueError(f"{path}: removing .swift_ast changed the load image")
+        compact.replace(path)
+
+
 def libraries(readelf, system, folders, output, roots):
     known = {path.name for path in system.glob("*.so")}
     shutil.rmtree(output, ignore_errors=True)
@@ -81,6 +139,8 @@ def libraries(readelf, system, folders, output, roots):
         waiting += [(needed, None, name) for needed in NEEDED.findall(dynamic)]
     for name, path in found.items():
         subprocess.run([readelf.with_name("llvm-strip"), "--strip-unneeded", "-o", output / name, path], check=True)
+        if name == "libTelegram.so":
+            trim_swift_ast(readelf, output / name)
     print(" ".join(sorted(found)))
 
 
