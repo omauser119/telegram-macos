@@ -90,6 +90,10 @@ jobs:
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
         with: { persist-credentials: false, ref: d489efea73e4d997df8eecf27a6d0455baca16bd, path: production }
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with: { persist-credentials: false, path: production-test }
+      - uses: actions/setup-java@cf277c60eb25467037889841efdb72551f06f6c3
+        with: { distribution: temurin, java-version: '21' }
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
         with: { name: android-media-device-input, path: out/media-check, run-id: 52128630075, github-token: '${{ github.token }}' }
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
@@ -106,7 +110,9 @@ jobs:
           test -x "$cmd"
           export PATH="$(dirname "$cmd"):$ANDROID_HOME/platform-tools:$ANDROID_HOME/emulator:$PATH"
           image='system-images;android-30;google_apis;x86_64'
-          sdkmanager --install "platform-tools" "emulator" "$image"
+          sdkmanager --install "platform-tools" "emulator" "$image" 'platforms;android-36' 'build-tools;36.0.0' 'ndk;28.2.13676358'
+          command -v patchelf >/dev/null || (sudo apt-get update -qq && sudo apt-get install -y -qq patchelf)
+          bash production-test/qa/clean-media/repack-production-smoke.sh production out/media-check/MediaSmoke.apk out/client/TelegramAndroid.apk out/media-check/FixedSmoke.apk
           export ANDROID_USER_HOME="$RUNNER_TEMP/android-user"
           export ANDROID_AVD_HOME="$ANDROID_USER_HOME/avd"
           mkdir -p "$ANDROID_AVD_HOME"
@@ -123,7 +129,7 @@ jobs:
           done
           [[ "$(adb shell getprop sys.boot_completed | tr -d "\r")" == 1 ]]
           (cd out/client && sed 's|  out/|  |' TelegramAndroid.apk.sha256 | sha256sum --check)
-          bash production/packages/TelegramHost/Android/Smoke/run-device.sh out/media-check/MediaSmoke.apk out/client/TelegramAndroid.apk
+          bash production/packages/TelegramHost/Android/Smoke/run-device.sh out/media-check/FixedSmoke.apk out/client/TelegramAndroid.apk
       - name: Publish device-checked APK
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:

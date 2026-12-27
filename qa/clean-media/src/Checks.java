@@ -4,7 +4,6 @@ import android.app.Activity;
 import android.app.Instrumentation;
 import android.content.Context;
 import android.os.Bundle;
-import android.system.Os;
 import java.io.File;
 import java.io.InputStream;
 import java.nio.file.Files;
@@ -25,7 +24,8 @@ public final class Checks extends Instrumentation {
                     Files.copy(in, new File(dir,name).toPath(), StandardCopyOption.REPLACE_EXISTING);
                 }
             }
-            Os.setenv("LOOM_MEDIA_FIXTURES", dir.getPath(), true);
+            if (!dir.getCanonicalFile().equals(new File("/data/user/0/org.telegram.loom.mediasmoke/cache").getCanonicalFile()))
+                throw new AssertionError("probe requires Android user 0 fixture directory");
             System.loadLibrary("LoomMediaProbe");
             // Match the production initialization boundary: load the client, then enter a worker.
             FutureTask<Integer> job = new FutureTask<>(Checks::run);

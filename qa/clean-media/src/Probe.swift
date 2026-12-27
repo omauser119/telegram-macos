@@ -22,7 +22,8 @@ private func waitFor<T>(_ body: (@escaping (Result<T, IsolatedServiceError>) -> 
 @_cdecl("Java_org_telegram_loom_mediasmoke_Checks_run")
 public func runMediaSmoke(_ env: UnsafeMutableRawPointer?, _ type: UnsafeMutableRawPointer?) -> Int32 {
     guard telegram_android_install_media() else { return 7 }
-    guard let folder = ProcessInfo.processInfo.environment["LOOM_MEDIA_FIXTURES"] else { return 1 }
+    let folder = "/data/user/0/org.telegram.loom.mediasmoke/cache"
+    guard FileManager.default.fileExists(atPath: folder) else { return 1 }
     func fixture(_ name: String) -> Data? { try? Data(contentsOf: URL(fileURLWithPath: folder).appendingPathComponent(name)) }
     #if CHECK_IMAGE
     let service = Platform.headless(isolatedHelpers: ProcessIsolatedBackend(helpers: ["ImageDecodeService"])).isolatedService(.imageDecode)
