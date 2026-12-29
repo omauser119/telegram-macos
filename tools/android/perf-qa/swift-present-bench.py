@@ -65,6 +65,7 @@ def install(apk):
     # No zygote wrapping: it breaks ARM64 native translation.
     shell(f"setprop {WRAP} ''")
     assert not shell(f"getprop {WRAP}").strip()
+    shell(f"run-as {PKG} mkdir -p files")
     shell(f"run-as {PKG} touch files/.loom-perf-qa")
 def fixtures(apk,folder):
     folder.mkdir(parents=True,exist_ok=True)
