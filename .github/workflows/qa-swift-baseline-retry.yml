@@ -29,6 +29,8 @@ jobs:
           github-token: ${{ github.token }}
       - name: Verify byte-identical previously built 0.3
         run: echo '077affaba6eb0248e99004359e5ec2c38e882be324f2f705fd6f9c05270f2d5c  out/baseline/TelegramAndroid.apk' | sha256sum --check
+      - uses: actions/setup-java@cf277c60eb25467037889841efdb72551f06f6c3
+        with: { distribution: temurin, java-version: '21' }
       - name: Measure real baseline surfaces and verify fixture launch
         run: bash tools/android/perf-qa/swift-emulator.sh --baseline out/baseline/TelegramAndroid.apk --repeats 1 --out out/early-baseline
       - if: always()
@@ -39,4 +41,4 @@ jobs:
             out/early-baseline
             out/emulator.log
           if-no-files-found: warn
-          retention-days: 14
+          retention-days: 14# Retry with the explicit AVD configuration from the prior successful 0.3 Android 11 test.
