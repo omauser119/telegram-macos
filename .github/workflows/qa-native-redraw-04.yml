@@ -1,0 +1,163 @@
+name: QA · Android 0.4 native redraw-only build
+on:
+  push:
+    branches: ['perf/qa-swift-352b934c']
+    paths:
+      - '.github/workflows/qa-native-redraw-04.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+  actions: read
+env:
+  ANDROID_API_LEVEL: '28'
+  RUSTUP_TOOLCHAIN: '1.100.0'
+  CARGO_INCREMENTAL: '0'
+  LOOM_PORTABLE: '1'
+  PYTHONDONTWRITEBYTECODE: '1'
+jobs:
+  native-only:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 80
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with: { persist-credentials: false }
+      - uses: actions/setup-java@cf277c60eb25467037889841efdb72551f06f6c3
+        with: { distribution: temurin, java-version: '21' }
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          name: swift-client-candidate
+          path: out/input
+          run-id: 52539171955
+          github-token: ${{ github.token }}
+      - name: Verify exact original candidate and its previously compiled native/Swift payload
+        run: |
+          set -euo pipefail
+          echo '0c71edee0bec910cc54f0c2359c37e7b321d1fb7316ce40d72a6e5868dc27ef8  out/input/TelegramAndroid.apk' | sha256sum --check
+          mkdir -p out/original-libs
+          python3 - <<'PY'
+          from pathlib import Path
+          import hashlib,zipfile
+          with zipfile.ZipFile("out/input/TelegramAndroid.apk") as z:
+              for n in ("libloomhost.so","libTelegram.so","libImageDecodeService.so","libLottieRenderService.so"):
+                  p=Path("out/original-libs")/n;p.write_bytes(z.read("lib/arm64-v8a/"+n));print(n,p.stat().st_size,hashlib.sha256(p.read_bytes()).hexdigest())
+          assert hashlib.sha256(Path("out/original-libs/libloomhost.so").read_bytes()).hexdigest()=="224a1cc4a8243d3486f693e627a9180a403a2cc9d745d410b7ba62006f966756"
+          PY
+      - name: Prepare verified Android 0.3 Loom renderer source, exact one-file redraw diff
+        run: |
+          set -euo pipefail
+          tools/android/ci-disk.sh
+          tools/android/prepare-host.sh
+          bash tools/android/prepare-fonts.sh
+          base=352b934c7837bc68d828ea7ca05b403dfac044e1
+          candidate=272b9a2cbefeac69128ad319f66de48d4de4390f
+          test "$(git rev-parse HEAD:packages/Loom)" = "$base"
+          test "$(git -C packages/Loom rev-parse HEAD)" = "$base"
+          git -C packages/Loom fetch --depth=2 https://github.com/omauser119/Loom.git "$candidate"
+          test "$(git -C packages/Loom rev-parse "$candidate^")" = "$base"
+          test "$(git -C packages/Loom diff --name-only "$base" "$candidate")" = Devkit/android/platform/src/window.rs
+          git -C packages/Loom diff --check "$base" "$candidate"
+          git -C packages/Loom diff --binary "$base" "$candidate" > out/native-redraw-only.diff
+          git -C packages/Loom apply --check "$PWD/out/native-redraw-only.diff"
+          git -C packages/Loom apply "$PWD/out/native-redraw-only.diff"
+          git -C packages/Loom diff --stat
+          python3 tools/android/build-budget.py report
+      - name: Install pinned NDK and Rust only
+        run: tools/android/ci-tools.sh ndk rust
+      - name: Run host regression tests and compile only ARM64 libloomhost
+        run: |
+          set -euo pipefail
+          rustc --edition=2024 --test packages/Loom/Devkit/android/test/compositing/tests/pacing.rs -o "$RUNNER_TEMP/pacing-test"
+          "$RUNNER_TEMP/pacing-test"
+          rustc --edition=2024 --test packages/Loom/Devkit/android/src/caret.rs -o "$RUNNER_TEMP/caret-test"
+          "$RUNNER_TEMP/caret-test"
+          rustc --edition=2024 --test packages/Loom/Devkit/android/platform/src/font_files.rs -o "$RUNNER_TEMP/font-files-test"
+          "$RUNNER_TEMP/font-files-test"
+          cd packages/Loom/Devkit/android
+          cargo ndk -t arm64-v8a --platform 28 build --release --locked -p loomhost -j "$(python3 "$GITHUB_WORKSPACE/tools/android/build-budget.py" rust)"
+          ./check-exports.sh target/aarch64-linux-android/release/libloomhost.so
+      - name: Strip as original production pipeline, verify renderer ABI and helper bindings
+        run: |
+          set -euo pipefail
+          ndk="$ANDROID_NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin"
+          mkdir -p out/renderer
+          "$ndk/llvm-strip" --strip-unneeded -o out/renderer/libloomhost.so packages/Loom/Devkit/android/target/aarch64-linux-android/release/libloomhost.so
+          export NDK_TOOLS="$ndk"
+          python3 - <<'PY'
+          import subprocess,os,re,json
+          from pathlib import Path
+          tool=Path(os.environ["NDK_TOOLS"])
+          a=Path("out/original-libs/libloomhost.so");b=Path("out/renderer/libloomhost.so")
+          def symbols(path,mode):
+              output=subprocess.check_output([tool/"llvm-nm","-D","-P",mode,path],text=True)
+              return {(p[0],p[1]) for line in output.splitlines() if len(p:=line.split())>=2}
+          def dynamic(path):
+              out=subprocess.check_output([tool/"llvm-readelf","-d","--wide",path],text=True)
+              return sorted(re.findall(r"\(NEEDED\)\s+Shared library: \[(.*?)\]",out)),re.findall(r"\(SONAME\).*?\[(.*?)\]",out)
+          old,new=symbols(a,"--defined-only"),symbols(b,"--defined-only")
+          removed=sorted(old-new);added=sorted(new-old)
+          assert not removed,("Previously exported ABI symbols missing",removed)
+          needed_old,soname_old=dynamic(a);needed_new,soname_new=dynamic(b)
+          assert needed_old==needed_new and soname_old==soname_new,(needed_old,needed_new,soname_old,soname_new)
+          u_old,u_new=symbols(a,"--undefined-only"),symbols(b,"--undefined-only")
+          print("Exports preserved:",len(old),"new exports:",len(added),"DT_NEEDED/SONAME identical:",needed_new)
+          print("Added undefined symbols (if any):",sorted(u_new-u_old))
+          report=dict(old_defined_count=len(old),new_defined_count=len(new),removed=removed,added=added,
+              new_undefined=sorted(u_new-u_old),needed=needed_new,soname=soname_new)
+          Path("out/native-abi-proof.json").write_text(json.dumps(report,indent=2))
+          PY
+          python3 -B tools/android/check-media-abi.py --nm "$ndk/llvm-nm" --renderer out/renderer/libloomhost.so --helpers out/original-libs/libImageDecodeService.so out/original-libs/libLottieRenderService.so
+      - name: Repack exact Swift APK with new renderer and manifest 0.4 only
+        run: |
+          set -euo pipefail
+          export PATH="$ANDROID_HOME/build-tools/36.0.0:$PATH"
+          python3 tools/android/perf-qa/repack-redraw-04.py out/input/TelegramAndroid.apk out/renderer/libloomhost.so out/unsigned.apk --report out/payload-proof.json
+          aapt2 dump xmltree --file AndroidManifest.xml out/input/TelegramAndroid.apk > out/manifest-before.txt
+          aapt2 dump xmltree --file AndroidManifest.xml out/unsigned.apk > out/manifest-after.txt
+          diff -u <(sed -E '/^[[:space:]]*A: .*versionCode\(|^[[:space:]]*A: .*versionName\(/d' out/manifest-before.txt) <(sed -E '/^[[:space:]]*A: .*versionCode\(|^[[:space:]]*A: .*versionName\(/d' out/manifest-after.txt)
+          zipalign -f -P 16 4 out/unsigned.apk out/aligned.apk
+          umask 077
+          keytool -genkeypair -keystore "$RUNNER_TEMP/native-04-ephemeral.jks" -storepass android -keypass android -alias androiddebugkey -keyalg RSA -validity 3650 -dname 'CN=Android Debug'
+          apksigner sign --ks "$RUNNER_TEMP/native-04-ephemeral.jks" --ks-pass pass:android --out out/Telegram-Loom-Android-0.4-arm64.apk out/aligned.apk
+          apksigner verify --verbose --print-certs --min-sdk-version 28 out/Telegram-Loom-Android-0.4-arm64.apk | tee out/signature-proof.txt
+          zipalign -c -P 16 4 out/Telegram-Loom-Android-0.4-arm64.apk
+          aapt2 dump badging out/Telegram-Loom-Android-0.4-arm64.apk | grep -E '^package:|^sdkVersion:|^targetSdkVersion:|^native-code:' | tee out/package-proof.txt
+          grep -F "package: name='org.telegram.loom.preview' versionCode='4' versionName='0.4'" out/package-proof.txt
+      - name: Verify the final signed APK payload, ELF closure, actual DEX, media services and resources
+        run: |
+          set -euo pipefail
+          export PATH="$ANDROID_HOME/build-tools/36.0.0:$PATH"
+          ndk="$ANDROID_NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64"
+          python3 - <<'PY'
+          import zipfile,hashlib,json
+          from pathlib import Path
+          apk=Path("out/Telegram-Loom-Android-0.4-arm64.apk")
+          with zipfile.ZipFile(apk) as z:
+              final={n:hashlib.sha256(z.read(n)).hexdigest() for n in z.namelist() if not n.startswith("META-INF/")}
+          proof=json.loads(Path("out/payload-proof.json").read_text());assert final==proof["payload_sha256"],"Signed APK changed non-signature bytes"
+          proof["final_apk_sha256"]=hashlib.sha256(apk.read_bytes()).hexdigest()
+          proof["final_apk_bytes"]=apk.stat().st_size
+          Path("out/payload-proof.json").write_text(json.dumps(proof,indent=2,sort_keys=True)+"\n")
+          # Keep all original production ABI/security/resource checks; change only the
+          # expected version tuple to the accurately patched Android package metadata.
+          p=Path("packages/TelegramHost/Android/verify_apk.py").read_text()
+          marker='("org.telegram.loom.preview", "0.3", "3")'
+          assert p.count(marker)==1
+          Path("out/verify_apk_04.py").write_text(p.replace(marker,'("org.telegram.loom.preview", "0.4", "4")'))
+          PY
+          python3 out/verify_apk_04.py out/Telegram-Loom-Android-0.4-arm64.apk --tools "$ndk/bin" --system "$ndk/sysroot/usr/lib/aarch64-linux-android/28" --report out/size-report.json
+          sha256sum out/Telegram-Loom-Android-0.4-arm64.apk | tee out/Telegram-Loom-Android-0.4-arm64.apk.sha256
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: Telegram-Loom-Android-0.4-native-redraw-candidate
+          path: |
+            out/Telegram-Loom-Android-0.4-arm64.apk
+            out/Telegram-Loom-Android-0.4-arm64.apk.sha256
+            out/native-redraw-only.diff
+            out/native-abi-proof.json
+            out/payload-proof.json
+            out/signature-proof.txt
+            out/package-proof.txt
+            out/size-report.json
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 14
