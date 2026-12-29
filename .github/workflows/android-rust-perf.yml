@@ -5,7 +5,7 @@ on:
   workflow_dispatch:
 permissions: { contents: read, actions: read }
 concurrency:
-  group: android-rust-bench-app-guards-${{ github.ref }}
+  group: android-rust-bench-engine-child-${{ github.ref }}
   cancel-in-progress: true
 env:
   ENGINE_REV: d32a49d448f39916aaf225d6ccb9d8f2f8250b75
@@ -15,7 +15,27 @@ env:
   LOOM_PORTABLE: '1'
   PYTHONDONTWRITEBYTECODE: '1'
 jobs:
+  engine-refresh:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with: { persist-credentials: false }
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with: { name: android-engine, path: input, run-id: 52508564068, github-token: "${{ github.token }}" }
+      - name: Exact Swift/FBS public-engine direct-child patch
+        run: |
+          echo 'fdee7933a0ceb63af252a48e94297ff6e7d0f8f2bd8d7acc1440e12558f7276b  input/engine.tar.zst' | sha256sum -c -
+          mkdir -p .build/android-engine out
+          tar --zstd -xf input/engine.tar.zst -C .build/android-engine
+          tools/android/engine-prepare.sh --fetch-only
+          python3 tools/android/bench-refresh-engine.py .build/android-engine | tee out/engine-refresh.log
+          tar -C .build/android-engine -cf - Package.swift .cargo Sources engine native Tests | zstd -q -T2 -3 -o out/engine.tar.zst
+          sha256sum out/engine.tar.zst
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with: { name: android-engine-child, path: out, retention-days: 7, if-no-files-found: error, compression-level: 0 }
   app:
+    needs: engine-refresh
     runs-on: ubuntu-24.04
     timeout-minutes: 260
     strategy:
@@ -39,7 +59,7 @@ jobs:
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
         with: { name: rust-renderer-base, path: out/renderer, run-id: 52516023184, github-token: "${{ github.token }}" }
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
-        with: { name: android-engine, path: out/engine, run-id: 52516023184, github-token: "${{ github.token }}" }
+        with: { name: android-engine-child, path: out/engine }
       - uses: actions/setup-java@cf277c60eb25467037889841efdb72551f06f6c3
         with: { distribution: temurin, java-version: '21' }
       - name: Install Swift + Android SDK
