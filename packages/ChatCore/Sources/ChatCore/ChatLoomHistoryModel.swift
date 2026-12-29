@@ -995,7 +995,7 @@ public final class ChatLoomHistoryModel: HostedRowOwner, InteractionContentViewP
         }
 
         let structural = !deleted.isEmpty || !transition.inserted.isEmpty
-        if structural {
+        if !deleted.isEmpty {
             for item in list {
                 item._index = nil
             }
@@ -1014,7 +1014,7 @@ public final class ChatLoomHistoryModel: HostedRowOwner, InteractionContentViewP
             listhash[item.stableId] = nil
             item._index = nil
         }
-        if structural {
+        if !deleted.isEmpty {
             reindexRows()
         }
         if list.isEmpty, !transition.inserted.isEmpty {
@@ -1036,7 +1036,7 @@ public final class ChatLoomHistoryModel: HostedRowOwner, InteractionContentViewP
                 inserted.append(item)
             }
         }
-        if structural {
+        if !transition.inserted.isEmpty {
             reindexRows()
         }
         invalidateGeometry()
