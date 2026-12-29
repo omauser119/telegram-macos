@@ -74,3 +74,19 @@ change(history, anchor, '''
             print("LOOM_QA_MERGE ns=\\(benchElapsed) removed=\\(deleted.count) inserted=\\(transition.inserted.count) rows=\\(list.count)")
         }
 ''' + anchor)
+
+# Android Swift Foundation does not reexport POSIX read/write/close.
+# Import the SDK's existing Android libc module and preserve the exact syscall,
+# parameters, flags, errno/EINTR/retry semantics. No workaround on other OSes.
+zipfile = "packages/BoundedInflate/Sources/ZipArchive/ZipFile.swift"
+exportfile = "packages/ChatExportUI/Sources/ExportArchive/ExportFiles.swift"
+for p in [zipfile, exportfile]:
+    change(p, "import Foundation\n", "import Foundation\n#if canImport(Android)\nimport Android\n#endif\n")
+for p, line, function in [
+    (zipfile, "            let count = Foundation.read(descriptor, &buffer, buffer.count)", "read"),
+    (zipfile, "        Foundation.close(descriptor) == 0", "close"),
+    (exportfile, "                let result = Foundation.write(handle.fileDescriptor, pending, pending.count)", "write"),
+]:
+    indent=line[:len(line)-len(line.lstrip())]
+    android=line.replace("Foundation."+function, "Android."+function)
+    change(p,line,indent+"#if canImport(Android)\n"+android+"\n"+indent+"#else\n"+line+"\n"+indent+"#endif")

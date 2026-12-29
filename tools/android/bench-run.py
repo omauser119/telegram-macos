@@ -1,9 +1,21 @@
 #!/usr/bin/env python3
 """Record actual SurfaceFlinger intervals; never substitute startup/pacing test numbers for FPS."""
-import importlib.util, json, sys, os, time
+import importlib.util, json, sys, os, time, gzip
 from pathlib import Path
 spec=importlib.util.spec_from_file_location("upstream","packages/Loom/Devkit/android/measure.py")
 m=importlib.util.module_from_spec(spec); spec.loader.exec_module(m)
+# Preserve real atrace evidence separately from accepted-present summary.
+original_adb=m.Phone.adb
+trace_index=0
+def trace_adb(self,*args,**kwargs):
+    global trace_index
+    value=original_adb(self,*args,**kwargs)
+    if args==("shell","atrace --async_stop"):
+        trace_index+=1
+        with gzip.open(Path(os.environ["BENCH_RUNNER_SAMPLE"])/f"atrace-{trace_index:02d}.gz","wb") as out:
+            out.write(value.encode() if isinstance(value,str) else value)
+    return value
+m.Phone.adb=trace_adb
 # Keep the entire 1.5s observation window as well as upstream's moving-only result:
 # the latter deliberately ends at a stationary gap, which can hide a real stall.
 original_glide=m.glide_of

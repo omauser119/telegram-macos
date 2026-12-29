@@ -67,4 +67,5 @@ for row in base:1 rust:1 swift:1 swift:2 base:2 rust:2 rust:3 swift:3 base:3; do
     BENCH_RUNNER_SAMPLE="out/$v-$j" python3 -u tools/android/bench-run.py --runs 1 | tee "out/$v-$j/summary.md"
     adb logcat -d >"out/$v-$j/run.log"
     grep 'LOOM_QA_MERGE ns=' "out/$v-$j/run.log" >"out/$v-$j/merge-events.txt" || true
+    grep 'LOOM_QA_NATIVE_PAGE' "out/$v-$j/run.log" >"out/$v-$j/native-page-route.txt" || true
 done

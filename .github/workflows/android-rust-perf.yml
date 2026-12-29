@@ -5,7 +5,7 @@ on:
   workflow_dispatch:
 permissions: { contents: read, actions: read }
 concurrency:
-  group: android-rust-bench-abi-${{ github.ref }}
+  group: android-rust-bench-combined-${{ github.ref }}
   cancel-in-progress: true
 env:
   ENGINE_REV: d32a49d448f39916aaf225d6ccb9d8f2f8250b75
@@ -15,7 +15,35 @@ env:
   LOOM_PORTABLE: '1'
   PYTHONDONTWRITEBYTECODE: '1'
 jobs:
+  lock:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with: { persist-credentials: false }
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          repository: omauser119/Loom
+          ref: ${{ env.ENGINE_REV }}
+          path: packages/Loom
+          persist-credentials: false
+      - uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830
+        with:
+          path: |
+            ~/.cargo/registry/cache
+            ~/.cargo/registry/index
+            ~/.cargo/git/db
+          key: qa-android-combined-cargo-r100-d32a49d4-0e460508
+      - name: Resolve one dependency graph for both renderers
+        run: |
+          tools/android/ci-tools.sh rust
+          BENCH_COMBINED=1 python3 tools/android/bench-render-compat.py
+          cargo metadata --format-version 1 --manifest-path packages/Loom/Devkit/android/Cargo.toml | python3 tools/android/bench-lock.py
+          sha256sum packages/Loom/Devkit/android/Cargo.lock
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with: { name: combined-renderer-lock, path: packages/Loom/Devkit/android/Cargo.lock, retention-days: 7, if-no-files-found: error }
   renderer:
+    needs: lock
     runs-on: ubuntu-24.04
     strategy:
       fail-fast: false
@@ -33,21 +61,47 @@ jobs:
           ref: ${{ matrix.rev }}
           path: packages/Loom
           persist-credentials: false
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with: { name: combined-renderer-lock, path: shared-lock }
+      - uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830
+        with:
+          path: |
+            ~/.cargo/registry/cache
+            ~/.cargo/registry/index
+            ~/.cargo/git/db
+          key: qa-android-combined-cargo-r100-d32a49d4-0e460508
       - name: Install Android/Rust tooling
         run: |
           tools/android/ci-disk.sh
           tools/android/ci-tools.sh ndk rust
+      - uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830
+        id: render-cache
+        with:
+          path: packages/Loom/Devkit/android/target
+          key: qa-render-arm64-ndk28c-r100-${{ matrix.variant }}-${{ hashFiles('shared-lock/Cargo.lock') }}-${{ github.sha }}
+          restore-keys: qa-render-arm64-ndk28c-r100-${{ matrix.variant }}-${{ hashFiles('shared-lock/Cargo.lock') }}-
       - name: Release Android JNI host with pinned Rust workspace
         run: |
-          python3 tools/android/bench-render-compat.py
+          BENCH_COMBINED=1 python3 tools/android/bench-render-compat.py
+          cp shared-lock/Cargo.lock packages/Loom/Devkit/android/Cargo.lock
+          sha256sum packages/Loom/Devkit/android/Cargo.lock
+          cargo metadata --format-version 1 --locked --manifest-path packages/Loom/Devkit/android/Cargo.toml | python3 tools/android/bench-lock.py
           cd packages/Loom/Devkit/android
           cargo ndk -t arm64-v8a --platform 28 build --release --locked -p loomhost -j "$(python3 "$GITHUB_WORKSPACE/tools/android/build-budget.py" rust)"
           so=target/aarch64-linux-android/release/libloomhost.so
           ./check-exports.sh "$so"
+          cd "$GITHUB_WORKSPACE"
+          python3 tools/android/bench-export-telegram.py "packages/Loom/Devkit/android/$so"
+          so="packages/Loom/Devkit/android/$so"
           mkdir -p "$GITHUB_WORKSPACE/out"
           cp "$so" "$GITHUB_WORKSPACE/out/libloomhost.so"
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
-        with: { name: "rust-renderer-${{ matrix.variant }}", path: out/libloomhost.so, retention-days: 3, if-no-files-found: error }
+        with: { name: "rust-renderer-${{ matrix.variant }}", path: out/libloomhost.so, retention-days: 7, if-no-files-found: error }
+      - if: always() && steps.render-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830
+        with:
+          path: packages/Loom/Devkit/android/target
+          key: qa-render-arm64-ndk28c-r100-${{ matrix.variant }}-${{ hashFiles('shared-lock/Cargo.lock') }}-${{ github.sha }}
   engine:
     # Reuse the exact immutable engine build started in original QA run.
     # It runs in the old concurrency group and is not cancelled by this retry.
@@ -119,6 +173,15 @@ jobs:
           mkdir -p .build/android-engine
           tar --zstd -xf out/engine/engine.tar.zst -C .build/android-engine
           rm out/engine/engine.tar.zst
+      - uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830
+        id: app-cache
+        with:
+          path: |
+            .build/android-host/swift
+            .build/android-host/media-native/target
+            rust/target
+          key: qa-client-0e460508-swift644-r100-${{ matrix.variant }}-${{ github.sha }}
+          restore-keys: qa-client-0e460508-swift644-r100-${{ matrix.variant }}-
       - name: Build real Telegram client, offline account configuration
         run: |
           export ENGINE="$PWD/.build/android-engine" SCRATCH="$PWD/.build/android-host" LOOM_ANDROID_HOST="$PWD/out/renderer"
@@ -128,7 +191,15 @@ jobs:
           cp "$SCRATCH/TelegramAndroid.apk" out/TelegramAndroid.apk
           sha256sum out/TelegramAndroid.apk
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
-        with: { name: "rust-client-offline-${{ matrix.variant }}", path: out/TelegramAndroid.apk, retention-days: 3, if-no-files-found: error, compression-level: 0 }
+        with: { name: "rust-client-offline-${{ matrix.variant }}", path: out/TelegramAndroid.apk, retention-days: 7, if-no-files-found: error, compression-level: 0 }
+      - if: always() && steps.app-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830
+        with:
+          path: |
+            .build/android-host/swift
+            .build/android-host/media-native/target
+            rust/target
+          key: qa-client-0e460508-swift644-r100-${{ matrix.variant }}-${{ github.sha }}
   surfaceflinger:
     needs: app
     runs-on: ubuntu-24.04
