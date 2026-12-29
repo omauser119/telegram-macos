@@ -1,12 +1,12 @@
 #!/usr/bin/env bash
 set -euo pipefail
-# GitHub standard hosted runner; validated Android 11 ARM64 translation image.
+# GitHub standard hosted runner; official Android 14 Google APIs image, checked for ARM64 native translation.
 echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
 sudo udevadm control --reload-rules
 sudo udevadm trigger --name-match=kvm
 test -r /dev/kvm && test -w /dev/kvm
 export PATH="$ANDROID_HOME/platform-tools:$ANDROID_HOME/emulator:$PATH"
-image='system-images;android-30;google_apis;x86_64'
+image='system-images;android-34;google_apis;x86_64'
 manager=$(command -v sdkmanager || true)
 if [[ -z $manager ]]; then
     manager=$(find "$ANDROID_HOME/cmdline-tools" -name sdkmanager -type f 2>/dev/null | sort -V | tail -n 1 || true)
@@ -48,7 +48,14 @@ echo "Android emulator booted"
 adb root
 adb wait-for-device
 adb shell id | grep -q 'uid=0'
-adb shell getprop ro.product.cpu.abilist | grep -q arm64-v8a
+abi="$(adb shell getprop ro.product.cpu.abilist | tr -d '\r')"
+bridge="$(adb shell getprop ro.dalvik.vm.native.bridge | tr -d '\r')"
+printf 'ABI=%s\nNative bridge=%s\n' "$abi" "$bridge" | tee out/translation.txt
+grep -qw arm64-v8a <<< "${abi//,/ }"
+[[ "$bridge" != 0 && -n "$bridge" ]] || { echo 'No official ARM64 translation available; stop before installing APKs'; exit 2; }
+adb shell "getprop ro.build.fingerprint; getprop ro.dalvik.vm.isa.arm64; ls -l /system/lib64/$bridge 2>/dev/null; sha256sum /system/lib64/$bridge 2>/dev/null" | tee -a out/translation.txt || true
+printf 'Host CPU count: '; nproc
+lscpu | grep -E 'Architecture:|Model name:|CPU\(s\):' | head -10
 adb shell input keyevent 82
 adb shell wm size 720x1440
 adb shell wm density 280
