@@ -20,7 +20,7 @@ OUT=Path("out/bench")
 def run(*cmd, data=None, text=True, timeout=120, check=True):
     p=subprocess.run(cmd,input=data,capture_output=True,timeout=timeout)
     if p.returncode and check: raise RuntimeError(f"{cmd[:3]} failed: {p.stderr.decode(errors='replace')[-600:]}")
-    return p.stdout.decode(errors="replace").replace("\\r\\n","\\n") if text else p.stdout
+    return p.stdout.decode(errors="replace").replace("\r\n","\n") if text else p.stdout
 def adb(*args,**kw): return run("adb",*args,**kw)
 def shell(s,**kw): return adb("shell",s,**kw)
 def screenshot(path):
@@ -89,31 +89,61 @@ def fixtures(apk,folder):
         adb("shell","-T",f"run-as {PKG} sh -c {shlex.quote('cat > files/sample-media/'+f.name)}",data=f.read_bytes(),text=False)
         actual=shell(f"run-as {PKG} sha256sum files/sample-media/{f.name}").split()[0]
         assert actual==hashlib.sha256(f.read_bytes()).hexdigest(), f.name
+def diagnostic(out,label):
+    report=shell("logcat -d -v threadtime -s AndroidRuntime:E ActivityTaskManager:I ActivityManager:I Zygote:I libc:F DEBUG:F",timeout=30,check=False)
+    (out/(label+"-system-log.txt")).write_text(report)
+    p=pid()
+    if p:
+        log=shell(f"logcat -d --pid={p}",timeout=30,check=False)
+        selected=[l for l in log.splitlines() if re.search(r'loom|swift|error|fatal|OfflineAccountSeed|crash|ANR|not found|exception|vulkan',l,re.I)]
+        (out/(label+"-app-log.txt")).write_text("\n".join(selected))
+    (out/(label+"-state.txt")).write_text(shell("pidof "+PKG+" || true; dumpsys activity activities | grep -E 'mResumedActivity|topResumedActivity|mLastPausedActivity' || true"))
+    try:screenshot(out/(label+".png"))
+    except Exception as exc:print("Screenshot unavailable:",str(exc),flush=True)
+def launch_now():
+    try:
+        answer=shell("am start -n "+ACT,timeout=20,check=False)
+        print("am start (no wait):",answer.strip(),flush=True)
+    except subprocess.TimeoutExpired:
+        print("Nonblocking am start timed out; collecting process diagnostics instead",flush=True)
+def wait_sample(out,requires_env,deadline=120):
+    until=time.monotonic()+deadline; last=None
+    while time.monotonic()<until:
+        p=pid()
+        if p!=last:
+            print("sample process",p,"requires env",requires_env,flush=True);last=p
+        if p:
+            values={}
+            if requires_env:
+                raw=shell(f"tr '\\000' '\\n' < /proc/{p}/environ | grep '^TG_OFFLINE_SEED_'",check=False)
+                values=dict(s.split("=",1) for s in raw.splitlines() if "=" in s)
+                if not all(values.get(k)==v for k,v in ENV.items()):
+                    time.sleep(.5);continue
+            if "switched to the offline account" in shell(f"logcat -d --pid={p}",timeout=30,check=False):
+                if requires_env:(out/"verified-environment.json").write_text(json.dumps({k:values[k] for k in ENV}))
+                return p
+        time.sleep(.5)
+    return None
 def fresh(out):
     close_sample()
     shell("logcat -c")
-    launch=shell("am start -W -n "+ACT,timeout=120)
-    if "Status: ok" not in launch: raise RuntimeError(launch)
-    until=time.monotonic()+120
-    while time.monotonic()<until:
-        p=pid()
-        if p:
-            raw=shell(f"tr '\\000' '\\n' < /proc/{p}/environ",check=False)
-            values=dict(s.split("=",1) for s in raw.splitlines() if "=" in s)
-            if all(values.get(k)==v for k,v in ENV.items()): break
-        time.sleep(.3)
-    else: raise RuntimeError("The pinned app did not inherit the QA-only TG_ environment via Android debug wrapper")
-    (out/"verified-environment.json").write_text(json.dumps({k:values[k] for k in ENV}))
-    until=time.monotonic()+120
-    while time.monotonic()<until:
-        if pid()!=p: raise RuntimeError("sample process terminated")
-        if "switched to the offline account" in shell(f"logcat -d --pid={p}",timeout=30): break
-        time.sleep(.5)
-    else:
-        (out/"startup-log.txt").write_text(shell(f"logcat -d --pid={p}"))
-        raise RuntimeError("Pinned app did not launch offline account")
+    launch_now()
+    p=wait_sample(out,True)
+    if not p:
+        diagnostic(out,"wrapped-launch-failed")
+        # Distinguish debug-wrapper / native translation failure from ordinary app launch.
+        # The ordinary small sample is not mislabeled as the 200/1000 performance scenario.
+        close_sample()
+        shell(f"setprop {WRAP} ''")
+        shell("logcat -c")
+        launch_now()
+        plain=wait_sample(out,False)
+        diagnostic(out,"plain-launch-"+("ready" if plain else "failed"))
+        raise RuntimeError("Wrapped 200-chat sample failed; normal --sample "+("opened (test environment issue, no long-list FPS)" if plain else "also failed (no real client FPS)"))
     time.sleep(8)
-    assert focused(), "other window covers Telegram"
+    if not focused():
+        diagnostic(out,"sample-unfocused")
+        raise RuntimeError("Other window covers Telegram")
     screenshot(out/"account.png")
     return p
 def tap_chat(name,out):
