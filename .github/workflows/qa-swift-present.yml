@@ -1,0 +1,174 @@
+name: QA · Swift Android present FPS
+on:
+  push:
+    branches: ['perf/qa-swift-352b934c']
+    paths:
+      - '.github/workflows/qa-swift-present.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+  actions: read
+env:
+  ANDROID_API_LEVEL: '28'
+  RUSTUP_TOOLCHAIN: '1.100.0'
+  CARGO_INCREMENTAL: '0'
+  LOOM_PORTABLE: '1'
+  PYTHONDONTWRITEBYTECODE: '1'
+jobs:
+  baseline-smoke:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with: { persist-credentials: false }
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          name: android-client-candidate
+          path: out/baseline
+          run-id: 52128630075
+          github-token: ${{ github.token }}
+      - name: Verify byte-identical previously built 0.3
+        run: echo '077affaba6eb0248e99004359e5ec2c38e882be324f2f705fd6f9c05270f2d5c  out/baseline/TelegramAndroid.apk' | sha256sum --check
+      - name: Measure real baseline surfaces and verify fixture launch
+        run: bash tools/android/perf-qa/swift-emulator.sh --baseline out/baseline/TelegramAndroid.apk --repeats 1 --out out/early-baseline
+      - if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: swift-baseline-smoke
+          path: |
+            out/early-baseline
+            out/emulator.log
+          if-no-files-found: warn
+          retention-days: 14
+  app:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with: { persist-credentials: false }
+      - name: Prepare all previously verified source pins
+        run: |
+          tools/android/ci-disk.sh
+          python3 tools/android/build-budget.py report
+          tools/android/prepare-host.sh
+          bash tools/android/prepare-fonts.sh
+          git -c url.https://github.com/.insteadOf=git@github.com: submodule update --init --depth 1 -- third-party/widget-sandbox
+          tools/android/engine-prepare.sh --fetch-only
+          test "$(git rev-parse HEAD:packages/Loom)" = 352b934c7837bc68d828ea7ca05b403dfac044e1
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          name: android-renderer
+          path: out/renderer
+          run-id: 52128630075
+          github-token: ${{ github.token }}
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          name: android-engine
+          path: out/input
+          run-id: 52128630075
+          github-token: ${{ github.token }}
+      - uses: actions/setup-java@cf277c60eb25467037889841efdb72551f06f6c3
+        with: { distribution: temurin, java-version: '21' }
+      - name: Prepare same Swift compiler, SDK and exact original native input
+        run: |
+          tools/android/ci-tools.sh host android-sdk ndk
+          python3 -c 'from PIL import Image' || python3 -m pip install --user Pillow
+          mkdir -p .build/android-engine
+          sha256sum out/input/engine.tar.zst out/renderer/libloomhost.so | tee out/native.sha256
+          tar --zstd -xf out/input/engine.tar.zst -C .build/android-engine
+          rm out/input/engine.tar.zst
+      - name: Verify launcher and native ABI gates
+        run: |
+          python3 -B packages/TelegramHost/Android/test_host.py -v
+          mkdir -p "$RUNNER_TEMP/keyboard-insets-test"
+          javac --release 11 -d "$RUNNER_TEMP/keyboard-insets-test" packages/Loom/Devkit/android/java/org/telegram/loom/android/KeyboardInsets.java packages/TelegramHost/Android/KeyboardInsetsTest.java
+          java -cp "$RUNNER_TEMP/keyboard-insets-test" org.telegram.loom.android.KeyboardInsetsTest
+      - name: Apply only three Swift optimization diffs to the same Loom pin
+        run: |
+          set -euo pipefail
+          base=352b934c7837bc68d828ea7ca05b403dfac044e1
+          candidate=327c053849038554639f20d11ee68ae19a650d3c
+          git -C packages/Loom fetch --depth=2 https://github.com/omauser119/Loom.git "$candidate"
+          test "$(git -C packages/Loom rev-parse "$candidate^")" = "$base"
+          git -C packages/Loom diff --name-only "$base" "$candidate" | tee out/changed-files.txt
+          test "$(wc -l < out/changed-files.txt)" -eq 3
+          grep -Eq '/MediaPlayers.swift$' out/changed-files.txt
+          grep -Eq '/Typesetter.swift$' out/changed-files.txt
+          grep -Eq '/LayoutSession.swift$' out/changed-files.txt
+          git -C packages/Loom diff --check "$base" "$candidate"
+          git -C packages/Loom diff --binary "$base" "$candidate" > out/swift-only.diff
+          git -C packages/Loom apply --check "$PWD/out/swift-only.diff"
+          git -C packages/Loom apply "$PWD/out/swift-only.diff"
+          test "$(git -C packages/Loom rev-parse HEAD)" = "$base"
+      - uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830
+        with:
+          path: .build/android-host/swift
+          key: qa-swift-352b934c-327c0538-debug-v1
+      - name: Build exact same debug client (cached native inputs, three Swift edits)
+        run: |
+          export ENGINE="$PWD/.build/android-engine" SCRATCH="$PWD/.build/android-host" LOOM_ANDROID_HOST="$PWD/out/renderer"
+          unset TELEGRAM_API_ID TELEGRAM_API_HASH
+          CONFIGURATION=debug BUILD_MEDIA_SMOKE=1 PREBUILT_NATIVE=1 COMPACT_BUILD=1 packages/TelegramHost/Android/build.sh
+          cp "$SCRATCH/TelegramAndroid.apk" "$SCRATCH/size-report.json" out/
+          sha256sum out/TelegramAndroid.apk | tee out/TelegramAndroid.apk.sha256
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: swift-client-candidate
+          path: |
+            out/TelegramAndroid.apk
+            out/TelegramAndroid.apk.sha256
+            out/size-report.json
+            out/swift-only.diff
+            out/changed-files.txt
+            out/native.sha256
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 14
+  paired:
+    needs: [app, baseline-smoke]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 65
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with: { persist-credentials: false }
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          name: android-client-candidate
+          path: out/baseline
+          run-id: 52128630075
+          github-token: ${{ github.token }}
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with: { name: swift-client-candidate, path: out/candidate }
+      - name: Verify same native renderer, services, bundled resources and DEX
+        run: |
+          echo '077affaba6eb0248e99004359e5ec2c38e882be324f2f705fd6f9c05270f2d5c  out/baseline/TelegramAndroid.apk' | sha256sum --check
+          (cd out/candidate && sed 's|  out/|  |' TelegramAndroid.apk.sha256 | sha256sum --check)
+          python3 - <<'PY'
+          import hashlib,zipfile,tarfile
+          def hashes(path):
+              with zipfile.ZipFile(path) as z:
+                  all={n:hashlib.sha256(z.read(n)).hexdigest() for n in z.namelist() if not n.startswith('META-INF/')}
+                  with z.open('assets/app.tar') as f,tarfile.open(fileobj=f,mode='r|') as t:
+                      resources={e.name:hashlib.sha256(t.extractfile(e).read()).hexdigest() for e in t if e.isfile()}
+              return all,resources
+          a,ar=hashes('out/baseline/TelegramAndroid.apk')
+          b,br=hashes('out/candidate/TelegramAndroid.apk')
+          assert ar==br,'Bundled app resource bytes differ'
+          assert set(a)==set(b),'APK payload sets differ'
+          changes=[n for n in a if a[n]!=b[n]]
+          print('Changed binary payloads:',changes)
+          # Swift build output can vary with the changed linked code. Every non-Swift APK payload, including the Rust renderer, must match.
+          assert all(n=='assets/app.tar' or n.startswith('lib/arm64-v8a/libTelegram') or n.startswith('lib/arm64-v8a/libImageDecodeService') or n.startswith('lib/arm64-v8a/libLottieRenderService') for n in changes),changes
+          assert a['lib/arm64-v8a/libloomhost.so']==b['lib/arm64-v8a/libloomhost.so']
+          PY
+      - name: Three alternating A/B repeats on one 60 Hz emulator
+        run: bash tools/android/perf-qa/swift-emulator.sh --baseline out/baseline/TelegramAndroid.apk --candidate out/candidate/TelegramAndroid.apk --repeats 3 --out out/paired
+      - if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: swift-present-ab
+          path: |
+            out/paired
+            out/emulator.log
+          if-no-files-found: warn
+          retention-days: 14
