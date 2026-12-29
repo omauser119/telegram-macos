@@ -3,9 +3,9 @@ on:
   push:
     branches: ['perf/android-rust-baseline-*']
   workflow_dispatch:
-permissions: { contents: read }
+permissions: { contents: read, actions: read }
 concurrency:
-  group: android-rust-bench-${{ github.ref }}
+  group: android-rust-bench-retry-${{ github.ref }}
   cancel-in-progress: true
 env:
   ENGINE_REV: d32a49d448f39916aaf225d6ccb9d8f2f8250b75
@@ -39,6 +39,7 @@ jobs:
           tools/android/ci-tools.sh ndk rust
       - name: Release Android JNI host with pinned Rust workspace
         run: |
+          python3 tools/android/bench-render-compat.py
           cd packages/Loom/Devkit/android
           cargo ndk -t arm64-v8a --platform 28 build --release --locked -p loomhost -j "$(python3 "$GITHUB_WORKSPACE/tools/android/build-budget.py" rust)"
           so=target/aarch64-linux-android/release/libloomhost.so
@@ -48,38 +49,39 @@ jobs:
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with: { name: "rust-renderer-${{ matrix.variant }}", path: out/libloomhost.so, retention-days: 3, if-no-files-found: error }
   engine:
+    # Reuse the exact immutable engine build started in original QA run.
+    # It runs in the old concurrency group and is not cancelled by this retry.
+    needs: renderer
     runs-on: ubuntu-24.04
-    timeout-minutes: 150
+    timeout-minutes: 130
     steps:
-      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
-        with: { persist-credentials: false }
-      - name: Pin engine input in cache identity
-        id: source
-        run: echo "pin=$(git rev-parse HEAD:submodules/telegram-ios)" >> "$GITHUB_OUTPUT"
-      - name: Reuse staged engine and built ARM64 MTProto library
-        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830
-        id: cache
+      - name: Wait for original engine compilation (same source and compiler pins)
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          deadline=$((SECONDS+7200))
+          while (( SECONDS < deadline )); do
+            s=$(gh api "repos/$GITHUB_REPOSITORY/actions/jobs/162448194400" --jq '.status+" "+(.conclusion//"")')
+            echo "$s"
+            case "$s" in
+              'completed success') exit 0 ;;
+              completed*) exit 1 ;;
+            esac
+            sleep 30
+          done
+          echo "Original engine job did not complete" >&2
+          exit 1
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
         with:
-          path: out/engine.tar.zst
-          key: loom-engine-${{ runner.os }}-${{ runner.arch }}-r1.100-ndk28c-swift644-${{ steps.source.outputs.pin }}-${{ hashFiles('tools/engine/**','tools/android/engine*','tools/android/ci-tools.sh','.github/workflows/android-rust-perf.yml') }}
-      - if: steps.cache.outputs.cache-hit != 'true'
-        name: Prepare exact sources and compiler
-        run: |
-          tools/android/ci-disk.sh
-          python3 tools/android/build-budget.py report
-          tools/android/ci-tools.sh host ndk rust
-      - if: steps.cache.outputs.cache-hit != 'true'
-        name: Stage Lean/Swift and compile MTProto
-        run: |
-          export ENGINE="$PWD/.build/android-engine"
-          BUILD_JOBS="$(python3 tools/android/build-budget.py swift)" tools/android/engine-prepare.sh
-          (cd "$ENGINE/native" && cargo ndk -t arm64-v8a --platform 28 build --release --lib --locked -j "$(python3 "$GITHUB_WORKSPACE/tools/android/build-budget.py" rust)")
-          rustlib=native/target/aarch64-linux-android/release/libclient_native.a
-          test -s "$ENGINE/$rustlib"; mkdir -p out
-          # No compiler objects, private credentials, account data, or 2.6 GB Lean toolchain.
-          tar -C "$ENGINE" --exclude='native/target' --exclude='.git' -cf "$RUNNER_TEMP/engine.tar" Package.swift .cargo Sources engine native Tests
-          tar -C "$ENGINE" -rf "$RUNNER_TEMP/engine.tar" "$rustlib"
-          zstd -q -T2 -3 --rm "$RUNNER_TEMP/engine.tar" -o out/engine.tar.zst
+          name: android-engine
+          path: out
+          run-id: 52508564068
+          github-token: ${{ github.token }}
+      - run: |
+          test -s out/engine.tar.zst
+          zstd -t out/engine.tar.zst
+          sha256sum out/engine.tar.zst
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with: { name: android-engine, path: out/engine.tar.zst, if-no-files-found: error, compression-level: 0, retention-days: 3 }
   app:

@@ -8,3 +8,7 @@ Per variant: three measurement rounds in the same KVM-accelerated AVD; sequence 
 Local bring-up: official measure.py arithmetic self-test passed; clean 'cargo check --target aarch64-linux-android -p loom-render -p loom-bridge' passed for both revisions (38 crates each); official stress generator 9 tests passed; fixture bytes generated and animated .tgs validated. No Android device or AVD frame data has been obtained yet. No /dev/kvm, /dev/dri, Android SDK or emulator exist on the cloud worker. Software-only TCG is officially unsupported and very slow. After the repository owner activates GitHub Actions normally, use this separate fork workflow.
 
 Prepared as local QA; do not open a PR, merge into loom/rust, or trigger CI while fork workflows are paused. Standard public ubuntu-24.04 only.
+
+First hosted run 52508564068 demonstrated a source-compatibility failure in both Rust host builds: shared desktop pointer.rs requires newer cursor variants missing from the pinned Android GPUI. The fork-only bench-render-compat.py applies three equivalent mappings only in the generated Android host copy. The pinned Android Platform::set_cursor_style is a no-op, and no raw cursor ID/input state or desktop behavior is changed.
+
+Retry reuses engine from exact original job 162448194400 (run 52508564068); both renderer jobs use the unchanged baseline/candidate commit refs and the same QA-only adaptation; no extra Lean compilation.
