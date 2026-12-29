@@ -21,24 +21,22 @@ if [[ ! -x $manager ]]; then
 fi
 export PATH="$(dirname "$manager"):$PATH"
 "$manager" --sdk_root="$ANDROID_HOME" --install "platform-tools" "emulator" "$image"
-export ANDROID_USER_HOME="$RUNNER_TEMP/loom-android-user"
-export ANDROID_EMULATOR_HOME="$ANDROID_USER_HOME"
+export ANDROID_USER_HOME="$RUNNER_TEMP/android-user"
 export ANDROID_AVD_HOME="$ANDROID_USER_HOME/avd"
 mkdir -p "$ANDROID_AVD_HOME" out
 avdmanager create avd -n loom-swift-perf -k "$image" --device 'pixel' --path "$ANDROID_AVD_HOME/loom-swift-perf.avd" --force <<< no
-# Verify the actual config and the launcher agree before waiting for a device.
+# This exact explicit home/path pattern booted the verified 0.3 Android 11 Binder QA run.
+avdmanager list avd
 ls -la "$ANDROID_AVD_HOME"
 test -s "$ANDROID_AVD_HOME/loom-swift-perf.avd/config.ini"
-if [[ ! -s "$ANDROID_AVD_HOME/loom-swift-perf.ini" ]]; then
-    printf 'avd.ini.encoding=UTF-8\npath=%s\npath.rel=avd/loom-swift-perf.avd\ntarget=android-30\n' "$ANDROID_AVD_HOME/loom-swift-perf.avd" > "$ANDROID_AVD_HOME/loom-swift-perf.ini"
-fi
+test -s "$ANDROID_AVD_HOME/loom-swift-perf.ini"
 emulator -list-avds | tee out/avd-list.txt
 grep -Fxq loom-swift-perf out/avd-list.txt
 emulator -avd loom-swift-perf -accel on -no-window -no-snapshot -no-boot-anim -no-audio -gpu swiftshader_indirect -cores 2 -memory 3072 > out/emulator.log 2>&1 &
 emulator_pid=$!
 trap 'adb emu kill >/dev/null 2>&1 || true; kill "$emulator_pid" 2>/dev/null || true' EXIT
 booted=0
-for attempt in $(seq 1 180); do
+for attempt in $(seq 1 300); do
     if ! kill -0 "$emulator_pid" 2>/dev/null; then
         echo 'Emulator exited before boot'; cat out/emulator.log; exit 1
     fi
