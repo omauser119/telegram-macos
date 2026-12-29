@@ -61,10 +61,11 @@ def install(apk):
     result=adb("install","-t",str(apk),timeout=300)
     if "Success" not in result: raise RuntimeError(result)
     shell("setprop debug.telegram.arguments --sample")
-    wrap="env "+" ".join(f"{k}={v}" for k,v in ENV.items())
-    assert len(wrap)<92
-    shell(f"setprop {WRAP} {shlex.quote(wrap)}")
-    assert shell(f"getprop {WRAP}").strip()==wrap
+    # The identical QA DEX has an opt-in Application.onCreate environment hook.
+    # No zygote wrapping: it breaks ARM64 native translation.
+    shell(f"setprop {WRAP} ''")
+    assert not shell(f"getprop {WRAP}").strip()
+    shell(f"run-as {PKG} touch files/.loom-perf-qa")
 def fixtures(apk,folder):
     folder.mkdir(parents=True,exist_ok=True)
     im=Image.new("RGB",(640,360)); d=ImageDraw.Draw(im)
@@ -106,45 +107,41 @@ def launch_now():
         print("am start (no wait):",answer.strip(),flush=True)
     except subprocess.TimeoutExpired:
         print("Nonblocking am start timed out; collecting process diagnostics instead",flush=True)
-def wait_sample(out,requires_env,deadline=120):
-    until=time.monotonic()+deadline; last=None
-    while time.monotonic()<until:
-        p=pid()
-        if p!=last:
-            print("sample process",p,"requires env",requires_env,flush=True);last=p
-        if p:
-            values={}
-            if requires_env:
-                raw=shell(f"tr '\\000' '\\n' < /proc/{p}/environ | grep '^TG_OFFLINE_SEED_'",check=False)
-                values=dict(s.split("=",1) for s in raw.splitlines() if "=" in s)
-                if not all(values.get(k)==v for k,v in ENV.items()):
-                    time.sleep(.5);continue
-            if "switched to the offline account" in shell(f"logcat -d --pid={p}",timeout=30,check=False):
-                if requires_env:(out/"verified-environment.json").write_text(json.dumps({k:values[k] for k in ENV}))
-                return p
-        time.sleep(.5)
-    return None
+class FreshLaunchError(RuntimeError):
+    pass
 def fresh(out):
     close_sample()
     shell("logcat -c")
     launch_now()
-    p=wait_sample(out,True)
-    if not p:
-        diagnostic(out,"wrapped-launch-failed")
-        # Distinguish debug-wrapper / native translation failure from ordinary app launch.
-        # The ordinary small sample is not mislabeled as the 200/1000 performance scenario.
-        close_sample()
-        shell(f"setprop {WRAP} ''")
-        shell("logcat -c")
-        launch_now()
-        plain=wait_sample(out,False)
-        diagnostic(out,"plain-launch-"+("ready" if plain else "failed"))
-        raise RuntimeError("Wrapped 200-chat sample failed; normal --sample "+("opened (test environment issue, no long-list FPS)" if plain else "also failed (no real client FPS)"))
+    until=time.monotonic()+120
+    started=None
+    while time.monotonic()<until:
+        p=pid()
+        if p and p!=started:
+            print("QA sample process",p,flush=True)
+            if started is not None:
+                diagnostic(out,"sample-process-restarted")
+                raise FreshLaunchError("The real client process restarted; no FPS")
+            started=p
+        if started is not None and p is None:
+            diagnostic(out,"sample-process-died")
+            raise FreshLaunchError("The real client process died; no FPS")
+        if p:
+            log=shell(f"logcat -d --pid={p}",timeout=30,check=False)
+            if ("verified 200 chats / 1000 history / message lab sample environment" in log and
+                "switched to the offline account" in log):
+                (out/"verified-environment.json").write_text(json.dumps(ENV))
+                break
+        time.sleep(.5)
+    else:
+        diagnostic(out,"sample-launch-timeout")
+        raise FreshLaunchError("The identical QA environment / offline account did not become ready; no FPS")
     time.sleep(8)
-    if not focused():
+    if pid()!=p or not focused():
         diagnostic(out,"sample-unfocused")
-        raise RuntimeError("Other window covers Telegram")
+        raise FreshLaunchError("Telegram process did not remain visible")
     screenshot(out/"account.png")
+    print("Offline Telegram sample ready; actual screenshot captured",flush=True)
     return p
 def tap_chat(name,out):
     path=out/"account.png"
@@ -241,7 +238,13 @@ def swipe(layer,period,p,up,folder,index):
     assert focused() and pid()==p
     time.sleep(2.0)
     return r
-SCENES=[("chat-list-200",None,True),("history-1000",r"\b(?:The\s+)?Number\s+[O0]\b",False),("rich-message-lab",r"\bMessage\s+Lab\b",False)]
+SCENES=[("chat-list-200",None,True),("history-1000",r"\b(?:The\s+)?Number\s+[O0]\b",False),("rich-message-lab",r"\bMessage\s+Lab\b",False),("media-photo-tgs",r"\bAlice\s+Cooper\b",False)]
+def thermals(folder,when):
+    report=shell("dumpsys thermalservice; dumpsys battery",check=False)
+    (folder/f"thermal-{when}.txt").write_text(report)
+    match=re.search(r"Thermal Status:\s*(\d+)",report)
+    if match and int(match[1])!=0:
+        raise RuntimeError(f"Thermal status {match[1]} invalidates timing")
 def trial(apk,variant,number,fixture_dir):
     out=OUT/variant/f"repeat-{number}";out.mkdir(parents=True,exist_ok=True)
     install(apk);fixtures(apk,fixture_dir)
@@ -249,22 +252,29 @@ def trial(apk,variant,number,fixture_dir):
     for name,chat,up in SCENES:
         folder=out/name;folder.mkdir()
         p=fresh(folder)
-        if chat: tap_chat(chat,folder)
-        layer,period=pick_layer()
-        (folder/"surface.txt").write_text(layer+"\n")
-        # Each repeat includes two opposite-direction finger drags, measured within the same on-device gesture interval.
-        # Raw present timestamps, device metadata and screenshots are preserved alongside the summaries.
+        print("SCENARIO",variant,number,name,flush=True)
         trace_started=False
         try:
+            thermals(folder,"before")
+            if chat:tap_chat(chat,folder)
+            layer,period=pick_layer()
+            (folder/"surface.txt").write_text(layer+"\n")
+            # Each repeat includes two opposite-direction finger drags, measured within
+            # the same on-device gesture interval. Raw presents and screenshots attached.
             result_trace=shell(f"atrace --async_start -b 32768 -a {PKG} gfx sched",check=False)
             trace_started="error" not in result_trace.lower()
             data=[swipe(layer,period,p,direction,folder,i+1) for i,direction in enumerate([up,not up])]
+            thermals(folder,"after")
             report.append(dict(scenario=name,swipes=data))
+        except Exception as exc:
+            diagnostic(folder,"measurement-failed")
+            report.append(dict(scenario=name,error=str(exc),swipes=[]))
+            print("SCENARIO INVALID",name,str(exc),flush=True)
+            if pid()!=p: raise FreshLaunchError("The real client died during measurement")
         finally:
             if trace_started:
                 trace=adb("shell","atrace --async_stop",check=False)
                 with gzip.open(folder/"atrace.txt.gz","wt") as f:f.write(trace)
-            (folder/"thermal.txt").write_text(shell("dumpsys thermalservice; dumpsys battery"))
             (out/"metrics.json").write_text(json.dumps(report,indent=2))
     return report
 def summarize(all_results):
@@ -279,6 +289,8 @@ def summarize(all_results):
                 missed_refreshes=sum(s["missed_refreshes"] for s in samples),
                 jank_intervals=sum(s["jank_intervals"] for s in samples),total_intervals=sum(s["total_intervals"] for s in samples)))
     (OUT/"summary.json").write_text(json.dumps(rows,indent=2));print(json.dumps(rows,indent=2),flush=True)
+    failures=[dict(variant=k,repeat=i+1,scenario=x['scenario'],error=x['error']) for k,rs in all_results.items() for i,r in enumerate(rs) for x in r if 'error' in x]
+    (OUT/"invalid.json").write_text(json.dumps(failures,indent=2))
 def main():
     global OUT
     p=argparse.ArgumentParser();p.add_argument("--baseline",required=True,type=Path);p.add_argument("--candidate",type=Path)
@@ -295,6 +307,8 @@ def main():
             for v in order:
                 reports[v].append(trial(apks[v],v,i+1,OUT/"fixtures"))
                 summarize(reports)
+        if any('error' in x for rs in reports.values() for r in rs for x in r):
+            raise RuntimeError('Some scenarios invalid; report contains only measured scenes')
     finally:
         shell("am force-stop "+PKG,check=False);shell(f"setprop {WRAP} ''",check=False)
         summarize(reports)
