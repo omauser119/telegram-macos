@@ -25,3 +25,14 @@ host.write_text(s.replace(anchor,anchor+"""
     ])?;
 """))
 print("QA Android source adaptation: three cursor enum variants; only temporary host copy changes; no runtime input/render behavior change.")
+
+# Three desktop proof/capture APIs are declared by the umbrella header but
+# deliberately absent in Android's production host. All actual calls are in
+# rust/runtime-proof/swift/PixelCapture.swift (LOOM_PIXEL_PROOF); the client
+# has zero references. Keep the strict checker for every production symbol.
+checker=root/"android/check-exports.sh"
+s=checker.read_text()
+old='grep -vx "$windows_only"'
+new='grep -vxE "$windows_only|loom_host_fixture_animation|loom_proof_png|loom_proof_png_free"'
+assert s.count(old)==1
+checker.write_text(s.replace(old,new))
