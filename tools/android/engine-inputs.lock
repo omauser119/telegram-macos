@@ -1,0 +1,7 @@
+# Upstream's private gitlink and its documented public loom-macos-pin alternative.
+PRIVATE_IOS=3424044f5e30f889be71d1c5f54e7dd8f7614a12
+PUBLIC_IOS=21b24371dfa974b65acda91691c2acdcbd637d48
+MTPROTO=21baadcd1cf22e088d8310c0d86767efb5abff77
+# stage.py extracts SwiftTL using 52a7bbfe55^; both commit objects are needed.
+GENERATOR_TIP=52a7bbfe556a16a4d1f94b7f1f655c329ba38bf1
+GENERATOR_PARENT=8947c9971fd4c494aaa6b864a637ed14a07d5a4a
