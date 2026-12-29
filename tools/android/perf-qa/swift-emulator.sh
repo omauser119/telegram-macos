@@ -7,7 +7,20 @@ sudo udevadm trigger --name-match=kvm
 test -r /dev/kvm && test -w /dev/kvm
 export PATH="$ANDROID_HOME/platform-tools:$ANDROID_HOME/emulator:$PATH"
 image='system-images;android-30;google_apis;x86_64'
-sdkmanager --install "platform-tools" "emulator" "$image"
+manager=$(command -v sdkmanager || true)
+if [[ -z $manager ]]; then
+    manager=$(find "$ANDROID_HOME/cmdline-tools" -name sdkmanager -type f 2>/dev/null | sort -V | tail -n 1 || true)
+fi
+if [[ ! -x $manager ]]; then
+    # Exact official Google archive pinned and verified by the previous 0.3 build.
+    zip="$RUNNER_TEMP/commandline-tools.zip"
+    curl --proto '=https' -fsSL --retry 4 --retry-all-errors https://dl.google.com/android/repository/commandlinetools-linux-17093898_latest.zip -o "$zip"
+    printf '%s  %s\n' 004febf4fc1c08a429c3a8bb9811ce5b48c69652 "$zip" | sha1sum -c -
+    unzip -q "$zip" -d "$RUNNER_TEMP/commandline"
+    manager="$RUNNER_TEMP/commandline/cmdline-tools/bin/sdkmanager"
+fi
+export PATH="$(dirname "$manager"):$PATH"
+"$manager" --sdk_root="$ANDROID_HOME" --install "platform-tools" "emulator" "$image"
 avdmanager create avd -n loom-swift-perf -k "$image" --device 'pixel' --force <<< no
 mkdir -p out
 emulator -avd loom-swift-perf -accel on -no-window -no-snapshot -no-boot-anim -no-audio -gpu swiftshader_indirect -cores 2 -memory 3072 > out/emulator.log 2>&1 &
