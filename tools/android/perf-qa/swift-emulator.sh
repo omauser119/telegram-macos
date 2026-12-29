@@ -21,12 +21,32 @@ if [[ ! -x $manager ]]; then
 fi
 export PATH="$(dirname "$manager"):$PATH"
 "$manager" --sdk_root="$ANDROID_HOME" --install "platform-tools" "emulator" "$image"
-avdmanager create avd -n loom-swift-perf -k "$image" --device 'pixel' --force <<< no
-mkdir -p out
+export ANDROID_USER_HOME="$RUNNER_TEMP/loom-android-user"
+export ANDROID_EMULATOR_HOME="$ANDROID_USER_HOME"
+export ANDROID_AVD_HOME="$ANDROID_USER_HOME/avd"
+mkdir -p "$ANDROID_AVD_HOME" out
+avdmanager create avd -n loom-swift-perf -k "$image" --device 'pixel' --path "$ANDROID_AVD_HOME/loom-swift-perf.avd" --force <<< no
+# Verify the actual config and the launcher agree before waiting for a device.
+ls -la "$ANDROID_AVD_HOME"
+test -s "$ANDROID_AVD_HOME/loom-swift-perf.avd/config.ini"
+if [[ ! -s "$ANDROID_AVD_HOME/loom-swift-perf.ini" ]]; then
+    printf 'avd.ini.encoding=UTF-8\npath=%s\npath.rel=avd/loom-swift-perf.avd\ntarget=android-30\n' "$ANDROID_AVD_HOME/loom-swift-perf.avd" > "$ANDROID_AVD_HOME/loom-swift-perf.ini"
+fi
+emulator -list-avds | tee out/avd-list.txt
+grep -Fxq loom-swift-perf out/avd-list.txt
 emulator -avd loom-swift-perf -accel on -no-window -no-snapshot -no-boot-anim -no-audio -gpu swiftshader_indirect -cores 2 -memory 3072 > out/emulator.log 2>&1 &
 emulator_pid=$!
 trap 'adb emu kill >/dev/null 2>&1 || true; kill "$emulator_pid" 2>/dev/null || true' EXIT
-timeout 360 bash -c 'adb wait-for-device; until [[ "$(adb shell getprop sys.boot_completed | tr -d "\r")" == 1 ]]; do sleep 2; done'
+booted=0
+for attempt in $(seq 1 180); do
+    if ! kill -0 "$emulator_pid" 2>/dev/null; then
+        echo 'Emulator exited before boot'; cat out/emulator.log; exit 1
+    fi
+    if [[ "$(timeout 5 adb shell getprop sys.boot_completed 2>/dev/null | tr -d '\r' || true)" == 1 ]]; then booted=1; break; fi
+    sleep 2
+done
+if [[ "$booted" != 1 ]]; then tail -100 out/emulator.log; exit 1; fi
+echo "Android emulator booted"
 adb root
 adb wait-for-device
 adb shell id | grep -q 'uid=0'
