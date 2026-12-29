@@ -1,0 +1,42 @@
+name: QA · Swift Android baseline preflight
+on:
+  push:
+    branches: ['perf/qa-swift-352b934c']
+    paths:
+      - '.github/workflows/qa-swift-baseline-retry.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+  actions: read
+env:
+  ANDROID_API_LEVEL: '28'
+  RUSTUP_TOOLCHAIN: '1.100.0'
+  CARGO_INCREMENTAL: '0'
+  LOOM_PORTABLE: '1'
+  PYTHONDONTWRITEBYTECODE: '1'
+jobs:
+  baseline-smoke:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with: { persist-credentials: false }
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          name: android-client-candidate
+          path: out/baseline
+          run-id: 52128630075
+          github-token: ${{ github.token }}
+      - name: Verify byte-identical previously built 0.3
+        run: echo '077affaba6eb0248e99004359e5ec2c38e882be324f2f705fd6f9c05270f2d5c  out/baseline/TelegramAndroid.apk' | sha256sum --check
+      - name: Measure real baseline surfaces and verify fixture launch
+        run: bash tools/android/perf-qa/swift-emulator.sh --baseline out/baseline/TelegramAndroid.apk --repeats 1 --out out/early-baseline
+      - if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: swift-baseline-smoke
+          path: |
+            out/early-baseline
+            out/emulator.log
+          if-no-files-found: warn
+          retention-days: 14
