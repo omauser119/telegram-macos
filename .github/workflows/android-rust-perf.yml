@@ -5,7 +5,7 @@ on:
   workflow_dispatch:
 permissions: { contents: read, actions: read }
 concurrency:
-  group: android-rust-bench-app-retry-${{ github.ref }}
+  group: android-rust-bench-app-guards-${{ github.ref }}
   cancel-in-progress: true
 env:
   ENGINE_REV: d32a49d448f39916aaf225d6ccb9d8f2f8250b75

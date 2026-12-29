@@ -103,3 +103,83 @@ for p,count in [
     s,n=re.subn(r"\bLoomRuntime\b","LoomRustSession",p.read_text())
     assert n==count,(p,n)
     p.write_text(s)
+
+# Compatibility guards in the existing Swift-renderer Android path.
+# Screen.hostedPage and its entire RustHostedPage implementation are excluded
+# by upstream on Android; Screen.drawsRustPage is a constant false there.
+# Only native-hosted operations are guarded. Keep Swift fallback behavior,
+# images/transitions/input/3D driver and capture protections.
+r = "packages/Loom/Sources/LoomUI/Renderer/"
+def guard(path, block):
+    # Preserve original source for all targets that compile hostedPage.
+    indent=block[:len(block)-len(block.lstrip())]
+    change(path,block,indent+"#if LOOM_PORTABLE && !os(Android)\n"+block+"\n"+indent+"#endif")
+p=r+"DesktopStage.swift"
+change(p, """        guard let root = runtime.root, drawsRustPage, hostedPage?.handle != nil else { return .failed }
+        return leavingOutProtected { picture(of: root, in: CGRect(origin: .zero, size: size), over: nil, scale: 1) }""",
+"""        #if LOOM_PORTABLE && !os(Android)
+        guard let root = runtime.root, drawsRustPage, hostedPage?.handle != nil else { return .failed }
+        return leavingOutProtected { picture(of: root, in: CGRect(origin: .zero, size: size), over: nil, scale: 1) }
+        #else
+        // Native presentation capture is only used by desktop proof;
+        // upstream's drawsRustPage=false makes the preceding guard fail on Android.
+        return .failed
+        #endif""")
+change(p, "        let redacted = painter.leavesOutProtected && element === runtime.root && drawsRustPage ? hostedPage?.handle : nil",
+"""        #if LOOM_PORTABLE && !os(Android)
+        let redacted = painter.leavesOutProtected && element === runtime.root && drawsRustPage ? hostedPage?.handle : nil
+        #else
+        let redacted: UInt64? = nil
+        #endif""")
+guard(p, """            if let redacted = redacted ?? (element === runtime.root && drawsRustPage ? hostedPage?.handle : nil) {
+                shown = loom_host_page_public_picture(redacted, Float(size.width), Float(size.height), Float(scale), -Float(frame.minX), -Float(frame.minY))
+                return
+            }""")
+guard(p,"        for view in order where view.followsScroll && (view.surface as? Screen)?.hostedPage?.advanceSlots(at: time) == true { view.mountMedia() }")
+p=r+"Flights.swift"
+guard(p,"        if source != nil && !screen.top.drawing { _ = screen.hostedPage?.conceal(in: screen, flights: self, onLaunch: true) }")
+guard(p,"        for screen in documents where screen.drawsRustPage && screen.hostedPage?.hasLeavingViews != true { screen.wakeHostedPage() }")
+p=r+"OpeningPress.swift"
+guard(p,"        _ = hostedPage?.readMotion()")
+p=r+"Scenes.swift"
+change(p, '    var isRunning: Bool { screen.drawsRustPage || screen.runtime.pageSession != nil ? screen.hostedPage?.observe([.string("sceneMotion")])?.firstFlag == true : shown.contains { $0.cancelFrames != nil } }',
+'''    var isRunning: Bool {
+        #if LOOM_PORTABLE && !os(Android)
+        if screen.drawsRustPage || screen.runtime.pageSession != nil { return screen.hostedPage?.observe([.string("sceneMotion")])?.firstFlag == true }
+        #endif
+        return shown.contains { $0.cancelFrames != nil }
+    }''')
+change(p, """                if turn != nil { scene?.driver.advance(dt) }
+                else if let screen, !screen.drawing { _ = screen.hostedPage?.advanceSlots(at: screen.clock.advanced) }""",
+"""                #if LOOM_PORTABLE && !os(Android)
+                if turn != nil { scene?.driver.advance(dt) }
+                else if let screen, !screen.drawing { _ = screen.hostedPage?.advanceSlots(at: screen.clock.advanced) }
+                #else
+                // Existing Swift-driver clock from the earlier Android host.
+                scene?.driver.advance(dt)
+                #endif""")
+guard(p,"        if screen.drawsRustPage { return screen.hostedPage?.physicsPointer(0, point, scene: hit.scene.element) == true }")
+guard(p, """        if screen.drawsRustPage {
+            if screen.hostedPage?.physicsPointer(1, point, scene: scene.element) == true { loom_host_redraw() }
+            return
+        }""")
+change(p, """        if screen.drawsRustPage, let scene = pressed {
+            pressed = nil
+            _ = screen.hostedPage?.physicsPointer(point == nil ? 8 : 2, point ?? .zero, scene: scene.element)
+        } else if let scene = pressed {""",
+"""        #if LOOM_PORTABLE && !os(Android)
+        if screen.drawsRustPage, let scene = pressed {
+            pressed = nil
+            _ = screen.hostedPage?.physicsPointer(point == nil ? 8 : 2, point ?? .zero, scene: scene.element)
+        }
+        #endif
+        if let scene = pressed {""")
+guard(p, """            if screen.drawsRustPage {
+                let point = scene === over?.scene ? pointer : nil
+                if screen.hostedPage?.physicsPointer(3, point ?? CGPoint(x: -1, y: -1), scene: scene.element) == true { changed = true }
+                continue
+            }""")
+p=r+"Screen.swift"
+guard(p,"                hostedPage?.remove(id, through: hosted.generation)")
+guard(p, """            if e.isPager { hostedPage?.holdPager(e, at: CGFloat(step.newOffset)) }
+            hostedPage?.isAwake = true""")
