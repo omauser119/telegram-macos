@@ -23,6 +23,8 @@ adb shell settings put global animator_duration_scale 1.0
 # Generate two equally signed testing packages which differ ONLY in libloomhost.so.
 export PATH="$ANDROID_HOME/build-tools/36.0.0:$PATH"
 if ! command -v apksigner >/dev/null; then sdkmanager --install 'build-tools;36.0.0'; fi
+python3 tools/android/bench-verify-processes.py input/TelegramAndroid.apk >out/base-abi.json
+python3 tools/android/bench-verify-processes.py swift-input/TelegramAndroid.apk >out/swift-abi.json
 mkdir -p packagesAA
 cp input/TelegramAndroid.apk packagesAA/base.apk; cp input/TelegramAndroid.apk packagesAA/rust.apk
 cp swift-input/TelegramAndroid.apk packagesAA/swift.apk

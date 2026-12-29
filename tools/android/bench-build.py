@@ -71,7 +71,7 @@ anchor = """
 change(history, anchor, '''
         let benchElapsed = DispatchTime.now().uptimeNanoseconds - benchStarted
         if structural {
-            print("LOOM_QA_MERGE ns=\\(benchElapsed) removed=\\(deleted.count) inserted=\\(transition.inserted.count) rows=\\(list.count)")
+            NSLog("LOOM_QA_MERGE ns=\\(benchElapsed) removed=\\(deleted.count) inserted=\\(transition.inserted.count) rows=\\(list.count)")
         }
 ''' + anchor)
 
@@ -90,3 +90,16 @@ for p, line, function in [
     indent=line[:len(line)-len(line.lstrip())]
     android=line.replace("Foundation."+function, "Android."+function)
     change(p,line,indent+"#if canImport(Android)\n"+android+"\n"+indent+"#else\n"+line+"\n"+indent+"#endif")
+
+# Pin-to-pin API compatibility already applied in fresh upstream tg-macos loom:
+# LoomHeadlessPage.open returns LoomRustSession and delegate signatures use it.
+# Only the six remaining production type references change, no plugin behavior.
+import re
+for p,count in [
+  ("packages/LoomPlugins/Sources/LoomPluginsCore/PluginReview.swift",2),
+  ("packages/LoomPlugins/Sources/LoomPlugins/PluginRuntime.swift",4),
+]:
+    p=Path(p)
+    s,n=re.subn(r"\bLoomRuntime\b","LoomRustSession",p.read_text())
+    assert n==count,(p,n)
+    p.write_text(s)
