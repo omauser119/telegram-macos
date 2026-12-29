@@ -22,3 +22,55 @@ change(p,'    let isSample =', '''    if arguments.contains("--sample") {
         }
     }
     let isSample =''')
+# Linux SwiftPM evaluates the manifest on the host, not Android: don't link Linux desktop/X11 helpers.
+m="packages/TelegramHost/Package.swift"
+change(m, 'let services: [Target.Dependency] = [.product(name: "PlatformLinux", package: "PlatformServices")]', 'let services: [Target.Dependency] = androidLibrary == nil ? [.product(name: "PlatformLinux", package: "PlatformServices")] : []')
+change(m, 'let linuxStart: [Target.Dependency] = [.product(name: "LinuxServices", package: "LinuxServices")]', 'let linuxStart: [Target.Dependency] = androidLibrary == nil ? [.product(name: "LinuxServices", package: "LinuxServices")] : []')
+change(m, 'let platformPackages: [Package.Dependency] = [.package(name: "LinuxServices", path: "../LinuxServices")]', 'let platformPackages: [Package.Dependency] = androidLibrary == nil ? [.package(name: "LinuxServices", path: "../LinuxServices")] : []')
+change(host, '    "${build[@]}" --product Telegram --jobs "$jobs"', '    CARGO_BUILD_JOBS="$jobs" bash "$root/rust/app/build.sh"\n    "${build[@]}" --product Telegram --jobs "$jobs"')
+p="packages/TelegramHost/Sources/TelegramAndroid/TelegramAndroid.swift"
+change(p,'    let isSample =', '''    let isMediaBench = arguments.contains("--sample") && arguments.contains("--stress-media")
+    arguments.removeAll { $0 == "--stress-media" }
+    if isMediaBench {
+        setenv("TG_OFFLINE_SEED_STRESS", "300", 1)
+        setenv("TG_OFFLINE_SEED_STRESS_RATE", "0", 1)
+        setenv("TG_OFFLINE_SEED_STRESS_PEER", "8597704992", 1)
+        setenv("TG_OFFLINE_SEED_ONLINE", "1", 1)
+    }
+    let isSample =''')
+change(p,'start.start(sample: isSample ?', 'start.start(first: isMediaBench ? "chat.screen" : nil, state: isMediaBench ? ["peerId": .int(8597704992)] : [:], sample: isSample ?')
+
+# A/B Swift patch: exact 2dd1aaf356947fd8fcc6e077672eb33f7552da44 delta,
+# identical renderer, engine input, credentials-free sample account across builds.
+history = "packages/ChatCore/Sources/ChatCore/ChatLoomHistoryModel.swift"
+if os.environ.get("BENCH_SWIFT") == "swift":
+    change(history, """        let structural = !deleted.isEmpty || !transition.inserted.isEmpty
+        if structural {""", """        let structural = !deleted.isEmpty || !transition.inserted.isEmpty
+        if !deleted.isEmpty {""")
+    change(history, """        if structural {
+            reindexRows()
+        }
+        if list.isEmpty""", """        if !deleted.isEmpty {
+            reindexRows()
+        }
+        if list.isEmpty""")
+    change(history, """        if structural {
+            reindexRows()
+        }
+        invalidateGeometry()""", """        if !transition.inserted.isEmpty {
+            reindexRows()
+        }
+        invalidateGeometry()""")
+# Instrument exactly the changed structural merge segment in both versions;
+# this is independent evidence from the real UI, not a claim about scrolling FPS.
+change(history, "        let structural = !deleted.isEmpty || !transition.inserted.isEmpty", """        let benchStarted = DispatchTime.now().uptimeNanoseconds
+        let structural = !deleted.isEmpty || !transition.inserted.isEmpty""")
+anchor = """
+        var morphable = Set<AnyHashable>()
+"""
+change(history, anchor, '''
+        let benchElapsed = DispatchTime.now().uptimeNanoseconds - benchStarted
+        if structural {
+            print("LOOM_QA_MERGE ns=\\(benchElapsed) removed=\\(deleted.count) inserted=\\(transition.inserted.count) rows=\\(list.count)")
+        }
+''' + anchor)
