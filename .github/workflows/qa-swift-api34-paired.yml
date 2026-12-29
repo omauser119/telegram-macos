@@ -1,0 +1,70 @@
+name: QA · Swift Android 14 paired FPS
+on:
+  push:
+    branches: ['perf/qa-swift-352b934c']
+    paths:
+      - '.github/workflows/qa-swift-api34-paired.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+  actions: read
+env:
+  PYTHONDONTWRITEBYTECODE: '1'
+jobs:
+  paired-no-native-rebuild:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 70
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with: { persist-credentials: false }
+      - uses: actions/setup-java@cf277c60eb25467037889841efdb72551f06f6c3
+        with: { distribution: temurin, java-version: '21' }
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          name: android-client-candidate
+          path: out/baseline
+          run-id: 52128630075
+          github-token: ${{ github.token }}
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          name: swift-client-candidate
+          path: out/candidate
+          run-id: 52539171955
+          github-token: ${{ github.token }}
+      - name: Check original artifacts, install Android Java packaging tools only
+        run: |
+          set -euo pipefail
+          tools/android/ci-disk.sh
+          echo '077affaba6eb0248e99004359e5ec2c38e882be324f2f705fd6f9c05270f2d5c  out/baseline/TelegramAndroid.apk' | sha256sum --check
+          echo '0c71edee0bec910cc54f0c2359c37e7b321d1fb7316ce40d72a6e5868dc27ef8  out/candidate/TelegramAndroid.apk' | sha256sum --check
+          manager="$(find "$ANDROID_HOME/cmdline-tools" -name sdkmanager -type f | sort -V | tail -n1)"
+          test -x "$manager"
+          "$manager" --sdk_root="$ANDROID_HOME" --install 'platforms;android-36' 'build-tools;36.0.0'
+          export PATH="$ANDROID_HOME/build-tools/36.0.0:$PATH"
+          for apk in out/baseline/TelegramAndroid.apk out/candidate/TelegramAndroid.apk; do
+            echo "Original APK $apk"
+            aapt2 dump badging "$apk" | grep -E '^package:|^sdkVersion:|^targetSdkVersion:|^native-code:'
+            apksigner verify --verbose --print-certs --min-sdk-version 28 "$apk"
+            zipalign -c -P 16 4 "$apk"
+          done | tee out/original-apk-verification.txt
+      - name: Identical QA-only environment DEX, canonical original resources, native hashes preserved
+        run: |
+          bash tools/android/perf-qa/repack-swift-fixture.sh out/baseline/TelegramAndroid.apk out/candidate/TelegramAndroid.apk out/qa | tee out/qa-repack-verification.txt
+      - name: Measure real presented frames in one newer official emulator (three alternating repeats)
+        run: |
+          bash tools/android/perf-qa/swift-emulator.sh --baseline out/qa/baseline.apk --candidate out/qa/candidate.apk --repeats 3 --out out/paired
+      - if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: swift-api34-present-evidence
+          path: |
+            out/paired
+            out/emulator.log
+            out/translation.txt
+            out/avd-list.txt
+            out/original-apk-verification.txt
+            out/qa-repack-verification.txt
+            out/candidate/swift-only.diff
+            out/candidate/native.sha256
+          if-no-files-found: warn
+          retention-days: 14
