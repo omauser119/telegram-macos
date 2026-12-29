@@ -41,4 +41,5 @@ jobs:
             out/early-baseline
             out/emulator.log
           if-no-files-found: warn
-          retention-days: 14# Retry with the explicit AVD configuration from the prior successful 0.3 Android 11 test.
+          retention-days: 14
+# Diagnose non-blocking wrapped/normal launch in a single already-validated emulator setup.
